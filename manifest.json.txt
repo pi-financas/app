@@ -1,0 +1,31 @@
+
+
+
+JSON icon
+manifest
+{
+  "name": "PI — Planejamento Integrado",
+  "short_name": "PI Finanças",
+  "description": "Orçamento mensal, reserva de emergência e carteira Buffett & Barsi com sincronização em nuvem.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
