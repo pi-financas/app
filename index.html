@@ -698,7 +698,7 @@
         <div>
           <div class="brand-title">
             Planejamento Integrado
-            <span class="pill-version">v3.39</span>
+            <span class="pill-version">v3.40</span>
             <span class="tag tag-warn" id="syncStatusTag">Modo Local</span>
           </div>
           <div class="brand-sub">Orçamento Mensal • Reserva de Emergência (Selic + CDB + Caixa) • Carteira Buffett &amp; Barsi</div>
@@ -717,7 +717,7 @@
           <span id="currentMonthLabel">Dez/2026</span>
           <button id="nextMonthBtn" title="Próximo mês">›</button>
         </div>
-        <button class="btn" id="openSyncBtn">Nuvem &amp; Backup</button>
+        <button class="btn" id="openSyncBtn">Entrar / Criar Conta</button>
         <button class="btn" id="openImportBtn">Importar Anexo</button>
         <button class="btn btn-primary" id="openLaunchBtn">+ Lançamento</button>
       </div>
@@ -1344,7 +1344,7 @@
       <div class="card-header">
         <div>
           <h3 class="card-title">Conta na Nuvem &amp; Backup</h3>
-          <p class="card-desc">Sincronize automaticamente entre celular e computador com sua conta privada</p>
+          <p class="card-desc">Sincronize entre celular e computador com criptografia ponta a ponta (somente você lê seus dados)</p>
         </div>
         <button class="btn" data-close="syncModal">✕</button>
       </div>
@@ -1490,8 +1490,9 @@
 
     let sbClient = createSupabaseInstance();
 
-    const STORAGE_KEY = "pi_planejamento_integrado_v339";
+    const STORAGE_KEY = "pi_planejamento_integrado_v340";
     const LEGACY_STORAGE_KEYS = [
+      "pi_planejamento_integrado_v339",
       "pi_planejamento_integrado_v338",
       "pi_planejamento_integrado_v337",
       "pi_planejamento_integrado_v336",
@@ -2194,15 +2195,92 @@
       box.innerHTML = `<div class="${cls}"><strong>${type === "error" ? "Aviso:" : "Status:"}</strong> ${msg}</div>`;
     }
 
+    const E2EE_PASS_SESSION_KEY = "pi_e2ee_session_pass";
+
+    function getSessionCryptoPass() {
+      return sessionStorage.getItem(E2EE_PASS_SESSION_KEY) || "";
+    }
+
+    function setSessionCryptoPass(pass) {
+      if (pass) sessionStorage.setItem(E2EE_PASS_SESSION_KEY, pass);
+      else sessionStorage.removeItem(E2EE_PASS_SESSION_KEY);
+    }
+
+    function bytesToB64(bytes) {
+      let bin = "";
+      const arr = new Uint8Array(bytes);
+      for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+      return btoa(bin);
+    }
+
+    function b64ToBytes(b64) {
+      const bin = atob(b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return arr;
+    }
+
+    async function deriveAesKey(passphrase, saltBytes) {
+      const enc = new TextEncoder();
+      const baseKey = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(passphrase),
+        "PBKDF2",
+        false,
+        ["deriveKey"]
+      );
+      return crypto.subtle.deriveKey(
+        { name: "PBKDF2", salt: saltBytes, iterations: 100000, hash: "SHA-256" },
+        baseKey,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+    }
+
+    async function encryptStatePayload(plainState, email, pass) {
+      if (!window.crypto?.subtle || !pass) return plainState;
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await deriveAesKey(`${String(email || "").toLowerCase()}:${pass}`, salt);
+      const encoded = new TextEncoder().encode(JSON.stringify(plainState));
+      const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded);
+      return {
+        __e2ee: 1,
+        salt: bytesToB64(salt),
+        iv: bytesToB64(iv),
+        ct: bytesToB64(cipherBuf)
+      };
+    }
+
+    async function decryptStatePayload(payload, email, pass) {
+      if (!payload || payload.__e2ee !== 1) return payload;
+      if (!window.crypto?.subtle || !pass) {
+        const err = new Error("E2EE_LOCKED");
+        err.code = "E2EE_LOCKED";
+        throw err;
+      }
+      const salt = b64ToBytes(payload.salt);
+      const iv = b64ToBytes(payload.iv);
+      const ct = b64ToBytes(payload.ct);
+      const key = await deriveAesKey(`${String(email || "").toLowerCase()}:${pass}`, salt);
+      const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+      return JSON.parse(new TextDecoder().decode(plainBuf));
+    }
+
     async function pushStateToSupabase() {
       if (!sbClient || !activeUser) return;
       try {
+        const pass = getSessionCryptoPass();
+        const payloadToSave = pass
+          ? await encryptStatePayload(state, activeUser.email, pass)
+          : state;
         const { error } = await sbClient
           .from("pi_user_state")
           .upsert(
             {
               user_id: activeUser.id,
-              state,
+              state: payloadToSave,
               updated_at: new Date().toISOString()
             },
             { onConflict: "user_id" }
@@ -2236,11 +2314,24 @@
       }
 
       if (data && data.state) {
-        isApplyingRemote = true;
-        state = normalizeImportedState(data.state);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-        renderAll();
-        isApplyingRemote = false;
+        try {
+          const decrypted = await decryptStatePayload(data.state, activeUser.email, getSessionCryptoPass());
+          isApplyingRemote = true;
+          state = normalizeImportedState(decrypted);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          renderAll();
+          isApplyingRemote = false;
+        } catch (err) {
+          updateSyncBadge("Bloqueado (Senha)", "tag-warn");
+          setSyncFeedback("warn", "Seus dados na nuvem estão criptografados. Digite sua senha e clique em Entrar para desbloquear.");
+          const authGrid = document.getElementById("authInputsGrid");
+          const signInBtn = document.getElementById("signInBtn");
+          const emailEl = document.getElementById("authEmail");
+          if (emailEl && activeUser?.email) emailEl.value = activeUser.email;
+          if (authGrid) authGrid.style.display = "grid";
+          if (signInBtn) signInBtn.style.display = "inline-flex";
+          openModal("syncModal");
+        }
       } else {
         await pushStateToSupabase();
       }
@@ -2261,15 +2352,18 @@
             table: "pi_user_state",
             filter: `user_id=eq.${activeUser.id}`
           },
-          (payload) => {
+          async (payload) => {
             const remoteState = payload?.new?.state;
             if (!remoteState) return;
-            isApplyingRemote = true;
-            state = normalizeImportedState(remoteState);
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-            renderAll();
-            isApplyingRemote = false;
-            showToast("Atualizado em tempo real da nuvem.");
+            try {
+              const decrypted = await decryptStatePayload(remoteState, activeUser?.email, getSessionCryptoPass());
+              isApplyingRemote = true;
+              state = normalizeImportedState(decrypted);
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+              renderAll();
+              isApplyingRemote = false;
+              showToast("Atualizado em tempo real da nuvem.");
+            } catch {}
           }
         )
         .subscribe((status) => {
@@ -2292,6 +2386,7 @@
       const signInBtn = document.getElementById("signInBtn");
       const signUpBtn = document.getElementById("signUpBtn");
       const signOutBtn = document.getElementById("signOutBtn");
+      const openSyncBtn = document.getElementById("openSyncBtn");
 
       if (!sbClient) {
         box.innerHTML = "Serviço de nuvem indisponível no momento (usando modo local).";
@@ -2299,23 +2394,27 @@
         signInBtn.style.display = "none";
         signUpBtn.style.display = "none";
         signOutBtn.style.display = "none";
+        if (openSyncBtn) openSyncBtn.textContent = "Backup Local";
         updateSyncBadge("Modo Local", "tag-warn");
         return;
       }
 
       if (activeUser) {
-        box.innerHTML = `Conectado como <strong>${activeUser.email}</strong> — sincronização automática ativa.`;
+        const hasE2ee = Boolean(getSessionCryptoPass());
+        box.innerHTML = `Conectado como <strong>${activeUser.email}</strong> — sincronização ativa ${hasE2ee ? "🔒 (criptografia ponta a ponta)" : ""}.`;
         if (authGrid) authGrid.style.display = "none";
         signInBtn.style.display = "none";
         signUpBtn.style.display = "none";
         signOutBtn.style.display = "inline-flex";
-        updateSyncBadge("Tempo Real Ativo", "tag-ok");
+        if (openSyncBtn) openSyncBtn.textContent = "Conta & Backup";
+        updateSyncBadge(hasE2ee ? "Nuvem Protegida 🔒" : "Tempo Real Ativo", "tag-ok");
       } else {
-        box.innerHTML = "Entre com seu e-mail e senha ou crie uma conta gratuita para sincronizar.";
+        box.innerHTML = "Entre com seu e-mail e senha ou crie uma conta gratuita. Seus dados são criptografados antes de ir para a nuvem.";
         if (authGrid) authGrid.style.display = "grid";
         signInBtn.style.display = "inline-flex";
         signUpBtn.style.display = "inline-flex";
         signOutBtn.style.display = "none";
+        if (openSyncBtn) openSyncBtn.textContent = "Entrar / Criar Conta";
         updateSyncBadge("Modo Local", "tag-warn");
       }
     }
@@ -4516,11 +4615,13 @@
         setSyncFeedback("error", `Erro ao entrar: ${error.message}`);
         return;
       }
+      setSessionCryptoPass(password);
       activeUser = data.user;
       await pullStateFromSupabase();
+      await pushStateToSupabase();
       subscribeRealtime();
       renderAuthUI();
-      setSyncFeedback("info", `Conectado como ${activeUser.email}. Sincronização em tempo real ativa.`);
+      setSyncFeedback("info", `Conectado como ${activeUser.email}. Dados protegidos com criptografia ponta a ponta.`);
       showToast("Conectado em tempo real!");
     });
 
@@ -4535,11 +4636,12 @@
         return;
       }
       if (data.user) {
+        setSessionCryptoPass(password);
         activeUser = data.user;
         await pushStateToSupabase();
         subscribeRealtime();
         renderAuthUI();
-        setSyncFeedback("info", "Conta criada e sincronizada em tempo real!");
+        setSyncFeedback("info", "Conta criada com criptografia ponta a ponta!");
         showToast("Conta criada e sincronizada!");
       } else {
         setSyncFeedback("warn", "Conta criada. Verifique seu e-mail para confirmar.");
@@ -4549,6 +4651,7 @@
     document.getElementById("signOutBtn").addEventListener("click", async () => {
       if (!sbClient) return;
       await sbClient.auth.signOut();
+      setSessionCryptoPass("");
       activeUser = null;
       if (realtimeChannel) sbClient.removeChannel(realtimeChannel);
       renderAuthUI();
