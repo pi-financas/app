@@ -698,7 +698,7 @@
         <div>
           <div class="brand-title">
             Planejamento Integrado
-            <span class="pill-version">v3.40</span>
+            <span class="pill-version">v3.41</span>
             <span class="tag tag-warn" id="syncStatusTag">Modo Local</span>
           </div>
           <div class="brand-sub">Orçamento Mensal • Reserva de Emergência (Selic + CDB + Caixa) • Carteira Buffett &amp; Barsi</div>
@@ -1367,7 +1367,15 @@
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;">
           <button type="button" class="btn btn-primary" id="signInBtn">Entrar</button>
           <button type="button" class="btn btn-accent" id="signUpBtn">Criar Conta</button>
+          <button type="button" class="btn" id="forgotPasswordBtn">Esqueci minha senha</button>
           <button type="button" class="btn" id="signOutBtn" style="display:none;">Sair da Conta</button>
+        </div>
+        <div id="recoveryBox" style="display:none; margin-top:12px; padding-top:10px; border-top:1px dashed var(--border);">
+          <label>Nova Senha (mín. 6 caracteres)</label>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <input type="password" id="newRecoveryPassword" placeholder="Digite a nova senha" style="flex:1; min-width:180px;" />
+            <button type="button" class="btn btn-primary" id="saveNewPasswordBtn">Salvar Nova Senha</button>
+          </div>
         </div>
       </div>
 
@@ -1490,8 +1498,9 @@
 
     let sbClient = createSupabaseInstance();
 
-    const STORAGE_KEY = "pi_planejamento_integrado_v340";
+    const STORAGE_KEY = "pi_planejamento_integrado_v341";
     const LEGACY_STORAGE_KEYS = [
+      "pi_planejamento_integrado_v340",
       "pi_planejamento_integrado_v339",
       "pi_planejamento_integrado_v338",
       "pi_planejamento_integrado_v337",
@@ -1540,6 +1549,7 @@
       concentrationCapPct: 15,
       importedDocs: [],
       learnedCategoryRules: {},
+      categoryLimits: {},
       projection: {
         useRealAverage: true,
         manualAmount: 1000,
@@ -1595,7 +1605,10 @@
       "TESOURO-SELIC": { assetClass: "RF", segment: "Tesouro Direto", pillar: "Liquidez / Pós-fixado", dy: 0.105, usdSens: -0.1, govSens: -0.2, moat: "Soberania nacional e liquidez diária", buffettScore: 90 },
       "CDB-LIQ": { assetClass: "RF", segment: "CDB Pós-fixado", pillar: "Renda Fixa", dy: 0.108, usdSens: -0.1, govSens: -0.2, moat: "Rentabilidade atrelada ao CDI", buffettScore: 82 },
       GPUS11: { assetClass: "INTL", segment: "ETF S&P 500", pillar: "Diversificação Global", dy: 0.015, usdSens: 0.9, govSens: 0.2, moat: "Exposição direta às 500 maiores empresas dos EUA", buffettScore: 88 },
-      IVVB11: { assetClass: "INTL", segment: "ETF S&P 500 (B3)", pillar: "Diversificação Global", dy: 0.015, usdSens: 0.9, govSens: 0.2, moat: "Réplica do S&P 500 negociada na B3 em reais", buffettScore: 88 }
+      IVVB11: { assetClass: "INTL", segment: "ETF S&P 500 (B3)", pillar: "Diversificação Global", dy: 0.015, usdSens: 0.9, govSens: 0.2, moat: "Réplica do S&P 500 negociada na B3 em reais", buffettScore: 88 },
+      BOVA11: { assetClass: "INTL", segment: "ETF Ibovespa (B3)", pillar: "Índice Amplo", dy: 0.0, usdSens: -0.3, govSens: -0.3, moat: "Carteira diversificada do Ibovespa em um único ETF", buffettScore: 82 },
+      SMAL11: { assetClass: "INTL", segment: "ETF Small Caps (B3)", pillar: "Índice Amplo", dy: 0.0, usdSens: -0.3, govSens: -0.3, moat: "Exposição diversificada a empresas de menor capitalização", buffettScore: 78 },
+      HASH11: { assetClass: "CRIPTO", segment: "ETF Cripto (B3)", pillar: "Cripto Regulado", dy: 0.0, usdSens: 0.8, govSens: 0.1, moat: "Cesta diversificada de criptoativos regulada na B3", buffettScore: 77 }
     };
 
     function cloneStateSafe(obj) {
@@ -2135,6 +2148,7 @@
         projection: { ...base.projection, ...(parsed.projection || {}) },
         incomeBase: { ...base.incomeBase, ...(parsed.incomeBase || {}) },
         learnedCategoryRules: learnedRules,
+        categoryLimits: (parsed.categoryLimits && typeof parsed.categoryLimits === "object") ? parsed.categoryLimits : {},
         commitments: Array.isArray(parsed.commitments)
           ? parsed.commitments.map(c => ({
               ...c,
@@ -2159,8 +2173,11 @@
       if (c === "CRIPTO" || c === "CRYPTO" || ["BTC", "ETH", "SOL", "ADA", "XRP", "USDT", "USDC"].includes(t) || segU.includes("CRIPTO") || segU.includes("BITCOIN")) {
         return "CRIPTO";
       }
-      if (c === "INTL" || c === "EXTERIOR" || ["GPUS11", "IVVB11", "NASD11", "WRLD11", "SPXI11"].includes(t) || pilU.includes("GLOBAL") || segU.includes("S&P 500") || segU.includes("EXTERIOR")) {
+      if (c === "INTL" || c === "EXTERIOR" || ["GPUS11", "IVVB11", "NASD11", "WRLD11", "SPXI11", "BOVA11", "BOVV11", "SMAL11", "DIVO11", "PIBB11", "GOLD11", "USTK11", "TECK11"].includes(t) || segU.includes("ETF") || pilU.includes("GLOBAL") || segU.includes("S&P 500") || segU.includes("EXTERIOR")) {
         return "INTL";
+      }
+      if (["IMAB11", "B5P211", "IRFM11", "FIXA11", "LFTB11", "DEBB11"].includes(t)) {
+        return "RF";
       }
       if (c === "FIIS" || c === "FII" || t.endsWith("11") || segU.includes("FII")) {
         return "FIIS";
@@ -2538,6 +2555,18 @@
 
       return { commitmentsInCat, logsInCat };
     }
+
+    window.setCategoryLimitPct = function(catName, rawVal) {
+      if (!state.categoryLimits || typeof state.categoryLimits !== "object") state.categoryLimits = {};
+      const v = Number(rawVal || 0);
+      if (Number.isFinite(v) && v > 0) {
+        state.categoryLimits[catName] = Math.min(100, Math.round(v));
+      } else {
+        delete state.categoryLimits[catName];
+      }
+      saveState();
+      renderAll();
+    };
 
     window.toggleCategoryDrawer = function(catName) {
       if (expandedCategories.has(catName)) {
@@ -2959,11 +2988,13 @@
       listEl.innerHTML = ordered.map(item => {
         const isCredit = item.cat === "Cartão: Créditos / Ajustes";
         const isCharge = item.cat === "Cartão: Encargos & Saques";
+        const catLimit = Number((state.categoryLimits || {})[item.cat] || 0);
+        const overLimit = !isCredit && catLimit > 0 && item.pctBudget > catLimit;
         const barPct = Math.min(100, item.pctWeight);
         const isOpen = expandedCategories.has(item.cat);
         const barColor = isCredit
           ? "#0284c7"
-          : isCharge
+          : (isCharge || overLimit)
             ? "var(--danger)"
             : item.pctWeight >= 35
               ? "var(--warn)"
@@ -2973,7 +3004,9 @@
           ? "Crédito / Ajuste"
           : isCharge
             ? "Encargos / Juros / Saque"
-            : `Peso ${item.pctWeight.toFixed(1)}%`;
+            : overLimit
+              ? `⚠ ${item.pctBudget.toFixed(1)}% > Limite ${catLimit}%`
+              : `Peso ${item.pctWeight.toFixed(1)}%`;
 
         const encodedCat = encodeURIComponent(item.cat);
         const { commitmentsInCat, logsInCat } = item.breakdown;
@@ -3038,8 +3071,13 @@
               <div class="progress-fill" style="width:${barPct.toFixed(1)}%; background:${barColor};"></div>
             </div>
             <div class="cat-meta">
-              <span>${item.pctWeight.toFixed(1)}% do peso dos itens do mês</span>
-              <span>${item.pctBudget.toFixed(1)}% ${refLabel}</span>
+              <span>${item.pctWeight.toFixed(1)}% do peso • ${item.pctBudget.toFixed(1)}% ${refLabel}</span>
+              ${!isCredit ? `
+                <label style="display:inline-flex; align-items:center; gap:4px; margin:0; font-size:11px; color:var(--muted);">
+                  Limite %:
+                  <input type="number" min="0" max="100" step="1" class="inline-select" style="width:52px !important; text-align:center;" value="${catLimit > 0 ? catLimit : ""}" placeholder="—" title="Limite máximo (% da renda líquida)" onchange="setCategoryLimitPct(decodeURIComponent('${encodedCat}'), this.value)" />
+                </label>
+              ` : ""}
             </div>
             ${drawerHtml}
           </div>
@@ -3316,6 +3354,17 @@
         l.category === "Cartão: Créditos / Ajustes"
       );
 
+      const billPayments = (mData.logs || []).filter(l =>
+        l.type === "card_bill_debit" ||
+        (l.type === "extra_income" && /PGTO\s*FATURA|PAGAMENTO\s*DE\s*FATURA|PAGAMENTO\s*FATURA/i.test(l.desc || ""))
+      );
+      const billPaidSum = billPayments.reduce((acc, l) => acc + Number(l.amount || 0), 0);
+      const hasCardExpenses = Number(mData.visa || 0) + Number(mData.sicredi || 0) > 0;
+      const billStatusHtml = billPaidSum > 0
+        ? `<div class="banner-info" style="margin:0 0 10px; padding:8px 10px; font-size:12px;"><strong>✓ Fatura Paga:</strong> pagamento de <strong>${fmtBRL(billPaidSum)}</strong> identificado em ${formatMonthShort(mKey)}.</div>`
+        : (hasCardExpenses
+            ? `<div class="banner-warn" style="margin:0 0 10px; padding:8px 10px; font-size:12px;"><strong>⏳ Fatura em Aberto:</strong> gastos de ${fmtBRL(Number(mData.visa || 0) + Number(mData.sicredi || 0))} sem pagamento de fatura identificado em ${formatMonthShort(mKey)}.</div>`
+            : "");
       badge.textContent = `${docs.length} anexo(s)`;
 
       const allEntries = [];
@@ -3401,12 +3450,12 @@
       }
 
       if (!allEntries.length) {
-        box.innerHTML = `<p class="card-desc">Nenhum anexo, encargo ou crédito registrado em ${formatMonthShort(mKey)} (${mKey}).</p>`;
+        box.innerHTML = billStatusHtml + `<p class="card-desc">Nenhum anexo, encargo ou crédito registrado em ${formatMonthShort(mKey)} (${mKey}).</p>`;
         return;
       }
 
       const visibleEntries = showAllCard4Docs ? allEntries : allEntries.slice(0, 5);
-      box.innerHTML = visibleEntries.join("");
+      box.innerHTML = billStatusHtml + visibleEntries.join("");
     }
 
     window.deleteMonthLog = function(mKey, logId) {
@@ -3575,20 +3624,27 @@
       document.getElementById("kpiLiquidez").textContent = fmtBRL(liqTotal);
       document.getElementById("kpiLiquidezSub").textContent = `Selic ${fmtBRL(selicVal)} + CDB ${fmtBRL(cdbVal)} + Caixa ${fmtBRL(state.cashBalance)}`;
 
-      document.getElementById("kpiDividendos").textContent = `${fmtBRL(estMonthlyDiv)}/mês`;
-      document.getElementById("kpiDividendosSub").textContent = `Recebidos registrados: ${fmtBRL(state.dividends90d)}`;
-
       let sumAllDivLogs = 0;
+      let monthsWithDivCount = 0;
       Object.values(state.months || {}).forEach(m => {
-        (m.logs || []).forEach(l => {
-          if (l.type === "dividend_received") sumAllDivLogs += Number(l.amount || 0);
-        });
+        const mDiv = (m.logs || []).reduce((acc, l) => l.type === "dividend_received" ? acc + Number(l.amount || 0) : acc, 0);
+        if (mDiv > 0) {
+          sumAllDivLogs += mDiv;
+          monthsWithDivCount++;
+        }
       });
+      const monthDivReceived = getMonthDividendTotal(mData);
       const totalDividendsAccum = Math.max(Number(state.dividends90d || 0), Number(sumAllDivLogs.toFixed(2)));
       state.dividends90d = totalDividendsAccum;
+      const avgMonthlyDiv = monthsWithDivCount > 0 ? totalDividendsAccum / monthsWithDivCount : estMonthlyDiv;
+
+      document.getElementById("kpiDividendos").textContent = fmtBRL(monthDivReceived);
+      document.getElementById("kpiDividendosSub").textContent = totalDividendsAccum > 0
+        ? `Total acumulado: ${fmtBRL(totalDividendsAccum)} • Média: ${fmtBRL(avgMonthlyDiv)}/mês`
+        : `Est. carteira: ${fmtBRL(estMonthlyDiv)}/mês`;
+
       const divValEl = document.getElementById("b3Div90Val");
       if (divValEl) divValEl.textContent = fmtBRL(totalDividendsAccum);
-      document.getElementById("kpiDividendosSub").textContent = `Recebidos registrados: ${fmtBRL(totalDividendsAccum)}`;
 
       const fMonthEl = document.getElementById("fKpiMonth");
       if (fMonthEl) {
@@ -4648,6 +4704,43 @@
       }
     });
 
+    document.getElementById("forgotPasswordBtn").addEventListener("click", async () => {
+      if (!sbClient) return;
+      const email = document.getElementById("authEmail").value.trim();
+      if (!email) {
+        setSyncFeedback("warn", "Digite seu e-mail acima antes de clicar em Esqueci minha senha.");
+        return;
+      }
+      setSyncFeedback("", "");
+      const { error } = await sbClient.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}${window.location.pathname}`
+      });
+      if (error) {
+        setSyncFeedback("error", `Não foi possível enviar o e-mail: ${error.message}`);
+        return;
+      }
+      setSyncFeedback("info", `Enviamos um link de redefinição de senha para ${email}. Confira sua caixa de entrada ou spam.`);
+    });
+
+    document.getElementById("saveNewPasswordBtn").addEventListener("click", async () => {
+      if (!sbClient) return;
+      const np = document.getElementById("newRecoveryPassword").value;
+      if (!np || np.length < 6) {
+        setSyncFeedback("warn", "A nova senha deve ter pelo menos 6 caracteres.");
+        return;
+      }
+      const { error } = await sbClient.auth.updateUser({ password: np });
+      if (error) {
+        setSyncFeedback("error", `Erro ao atualizar senha: ${error.message}`);
+        return;
+      }
+      setSessionCryptoPass(np);
+      document.getElementById("recoveryBox").style.display = "none";
+      document.getElementById("newRecoveryPassword").value = "";
+      setSyncFeedback("info", "Senha atualizada com sucesso!");
+      showToast("Nova senha salva.");
+    });
+
     document.getElementById("signOutBtn").addEventListener("click", async () => {
       if (!sbClient) return;
       await sbClient.auth.signOut();
@@ -4940,25 +5033,41 @@
       const updatedSet = new Set();
 
       try {
-        // 1. Tenta lote rápido via Brapi para os tickers suportados
-        const b3Tickers = quotableAssets.filter(a => getAssetClass(a) !== "CRIPTO").map(a => toMarketSymbols(a).brapi);
-        if (b3Tickers.length) {
-          const brBatch = await fetchJsonWithTimeout(`https://brapi.dev/api/quote/${encodeURIComponent(b3Tickers.join(","))}`, 5000);
-          if (Array.isArray(brBatch?.results)) {
-            for (const res of brBatch.results) {
-              const p = Number(res?.regularMarketPrice);
-              const sym = normalizeTicker(res?.symbol || "");
-              const asset = quotableAssets.find(a => normalizeTicker(a.ticker) === sym);
-              if (asset && Number.isFinite(p) && p > 0) {
+        // 1. Cripto direto via AwesomeAPI (CORS aberto, sem proxy)
+        const cryptoAssets = quotableAssets.filter(a => getAssetClass(a) === "CRIPTO");
+        if (cryptoAssets.length) {
+          const pairs = cryptoAssets.map(a => `${toMarketSymbols(a).brapi}-BRL`).join(",");
+          const awJson = await fetchJsonWithTimeout(`https://economia.awesomeapi.com.br/json/last/${encodeURIComponent(pairs)}`, 4500);
+          if (awJson && typeof awJson === "object") {
+            for (const asset of cryptoAssets) {
+              const base = toMarketSymbols(asset).brapi;
+              const p = Number(awJson[`${base}BRL`]?.bid);
+              if (Number.isFinite(p) && p > 0) {
                 asset.price = Number(p.toFixed(2));
                 if (!asset.basePrice || asset.basePrice <= 0) asset.basePrice = asset.price;
                 asset.quoteStatus = "ok";
-                asset.quoteSource = "Brapi / B3";
-                lastSource = "Brapi / B3";
+                asset.quoteSource = "AwesomeAPI";
+                lastSource = "AwesomeAPI";
                 updatedSet.add(asset.ticker);
                 updatedCount++;
               }
             }
+          }
+        }
+
+        // 2. Tenta Brapi individual apenas para ações principais suportadas sem token
+        const freeBrapiSet = new Set(["PETR4", "VALE3", "ITUB4", "MGLU3"]);
+        for (const asset of quotableAssets.filter(a => freeBrapiSet.has(normalizeTicker(a.ticker)))) {
+          const brJson = await fetchJsonWithTimeout(`https://brapi.dev/api/quote/${encodeURIComponent(toMarketSymbols(asset).brapi)}`, 3500);
+          const p = Number(brJson?.results?.[0]?.regularMarketPrice);
+          if (Number.isFinite(p) && p > 0) {
+            asset.price = Number(p.toFixed(2));
+            if (!asset.basePrice || asset.basePrice <= 0) asset.basePrice = asset.price;
+            asset.quoteStatus = "ok";
+            asset.quoteSource = "Brapi / B3";
+            lastSource = "Brapi / B3";
+            updatedSet.add(asset.ticker);
+            updatedCount++;
           }
         }
 
@@ -5642,10 +5751,23 @@
       } else if (isB3Movement) {
         const positionByTicker = new Map();
         let selicAccum = 0;
+        let cdbAccum = 0;
+        let currentMovDate = "";
+        let currentMovMonth = docMonth;
 
         for (const line of lines) {
           const u = line.toUpperCase();
           if (u.includes("ENTRADA/SAÍDA") || u.includes("ENTRADA/SAIDA") || u.startsWith("DATA |") || u.startsWith("TOTAL")) continue;
+
+          const lDateN = line.match(/\b([0-2]\d|3[01])\/(0[1-9]|1[0-2])(?:\/(202[0-7]|2[0-7]))?\b/);
+          if (lDateN) {
+            const yr = lDateN[3] ? (lDateN[3].length === 2 ? `20${lDateN[3]}` : lDateN[3]) : docMonth.split("/")[1];
+            currentMovDate = `${lDateN[1]}/${lDateN[2]}/${yr}`;
+            if (!forcedMonth && isReasonableDocumentMonth(lDateN[2], yr)) {
+              currentMovMonth = `${lDateN[2]}/${yr}`;
+            }
+          }
+          const lineMonth = forcedMonth ? docMonth : currentMovMonth;
 
           const cols = line.includes("|") ? line.split("|").map(c => c.trim()) : null;
           const sideRaw = cols ? (cols[0] || "").toUpperCase() : "";
@@ -5681,25 +5803,38 @@
 
           if (!Number.isFinite(opValue) || opValue <= 0) continue;
 
-          if (prodU.includes("TESOURO SELIC")) {
+          if (prodU.includes("TESOURO") || /\bLFT\b/.test(prodU)) {
             if (side === "debito") selicAccum = Math.max(0, Number((selicAccum - opValue).toFixed(2)));
             else selicAccum = Number((selicAccum + opValue).toFixed(2));
             continue;
           }
+          if (prodU.includes("CDB") || prodU.includes("LCI") || prodU.includes("LCA")) {
+            if (side === "debito") cdbAccum = Math.max(0, Number((cdbAccum - opValue).toFixed(2)));
+            else cdbAccum = Number((cdbAccum + opValue).toFixed(2));
+            continue;
+          }
 
-          const isDividendMov = movU.includes("DIVIDENDO") || movU.includes("JRS SOBRE CAPITAL") || movU.includes("JUROS SOBRE CAPITAL") || movU.includes("RENDIMENTO");
+          const isDividendMov =
+            movU.includes("DIVIDENDO") ||
+            movU.includes("JRS SOBRE CAPITAL") ||
+            movU.includes("JUROS SOBRE CAPITAL") ||
+            movU.includes("RENDIMENTO") ||
+            movU.includes("REMUNERAÇÃO") ||
+            movU.includes("REMUNERACAO") ||
+            movU.includes("ALUGUEL") ||
+            u.includes("REM. EMP.");
           const ticker = extractTickerFromText(prodText) || extractTickerFromText(line);
 
           if (isDividendMov) {
             items.push({
               id: items.length + 1,
-              monthRef: docMonth,
-              txDate: extractLineDate(line),
+              monthRef: lineMonth,
+              txDate: currentMovDate || extractLineDate(line),
               amount: opValue,
               category: "dividend_received",
               ticker: ticker || "",
               desc: `${ticker ? ticker + " — " : ""}${cleanExtractDescription(movText) || "Provento B3"}`,
-              detail: `Provento registrado em ${formatMonthShort(docMonth)} (${docMonth}).`
+              detail: `Provento registrado em ${formatMonthShort(lineMonth)} (${lineMonth}).`
             });
             continue;
           }
@@ -5744,22 +5879,40 @@
             txDate: "",
             amount: Number(selicAccum.toFixed(2)),
             category: "b3_selic_sync",
-            desc: `Tesouro Selic — Movimentação B3`,
-            detail: "Atualiza / soma o saldo de Tesouro Selic na Reserva de Emergência e Renda Fixa."
+            desc: `Tesouro Direto / Selic — Movimentação B3`,
+            detail: "Atualiza / soma o saldo de Tesouro Direto na Reserva de Emergência e Renda Fixa."
+          });
+        }
+        if (cdbAccum > 0) {
+          items.push({
+            id: items.length + 1,
+            monthRef: docMonth,
+            txDate: "",
+            amount: Number(cdbAccum.toFixed(2)),
+            category: "b3_cdb_sync",
+            desc: `CDB / Renda Fixa — Movimentação B3`,
+            detail: "Atualiza o saldo de CDB na Reserva de Emergência e Renda Fixa."
           });
         }
       } else if (isB3Position) {
         const aggregatedByTicker = new Map();
-        let selicUpdatedVal = null;
+        let selicSum = 0;
+        let cdbSum = 0;
 
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
           const u = line.toUpperCase();
-          if (u.includes("TESOURO SELIC") || u.includes("TESOURO DIRETO") || /\bLFT\b/.test(u)) {
+          if (u.includes("TESOURO SELIC") || u.includes("TESOURO DIRETO") || u.includes("TESOURO IPCA") || u.includes("TESOURO PREFIXADO") || /\bLFT\b/.test(u)) {
             const block = `${line} ${lines[i + 1] || ""} ${lines[i + 2] || ""}`;
-            const vals = [...block.matchAll(/(\d{1,3}(?:\.\d{3})*,\d{2})/g)].map(m => parseMoneyPt(m[1]));
-            if (vals.length >= 2) selicUpdatedVal = vals[vals.length - 1];
-            else if (vals.length === 1) selicUpdatedVal = vals[0];
+            const vals = [...block.matchAll(/(\d{1,3}(?:\.\d{3})*,\d{2})/g)].map(m => parseMoneyPt(m[1])).filter(v => v > 0);
+            if (vals.length) selicSum = Number((selicSum + vals[vals.length - 1]).toFixed(2));
+            continue;
+          }
+          if (u.includes("CDB") || u.includes("LCI") || u.includes("LCA")) {
+            const block = `${line} ${lines[i + 1] || ""}`;
+            const vals = [...block.matchAll(/(\d{1,3}(?:\.\d{3})*,\d{2})/g)].map(m => parseMoneyPt(m[1])).filter(v => v > 0);
+            if (vals.length) cdbSum = Number((cdbSum + vals[vals.length - 1]).toFixed(2));
+            continue;
           }
 
           const tickerMatch = u.match(/\b([A-Z]{4}(?:3|4|5|6|11))\b/);
@@ -5767,9 +5920,15 @@
             const ticker = tickerMatch[1];
             const windowText = `${line} ${lines[i + 1] || ""} ${lines[i + 2] || ""}`;
             const moneyMatches = [...windowText.matchAll(/R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})/gi)].map(m => parseMoneyPt(m[1]));
-            const qtyTokens = [...windowText.matchAll(/(?:^|\s)(\d{1,4}(?:,\d{1,4})?)(?=\s|$)/g)]
-              .map(m => parseQtyPt(m[1]))
-              .filter(n => n > 0 && n < 2000 && !(n >= 2020 && n <= 2035));
+            // Remove valores monetários e percentuais antes de extrair a quantidade
+            const strippedForQty = windowText
+              .replace(/R\$\s*\d{1,3}(?:\.\d{3})*,\d{2}/gi, " ")
+              .replace(/\d+(?:[.,]\d+)?\s*%/g, " ");
+            const rawQtyTokens = [...strippedForQty.matchAll(/(?:^|\s)(\d{1,4}(?:,\d{1,4})?)(?=\s|$)/g)]
+              .map(m => ({ raw: m[1], val: parseQtyPt(m[1]) }))
+              .filter(x => x.val > 0 && x.val < 5000 && !(x.val >= 2020 && x.val <= 2035));
+            const intTokens = rawQtyTokens.filter(x => !x.raw.includes(","));
+            const qtyTokens = (intTokens.length ? intTokens : rawQtyTokens).map(x => x.val);
 
             let qty = qtyTokens.length ? qtyTokens[0] : 1;
             let price = 0;
@@ -5778,7 +5937,14 @@
             if (moneyMatches.length >= 2) {
               const p1 = moneyMatches[0];
               const p2 = moneyMatches[moneyMatches.length - 1];
-              if (p1 > 0.05 && p1 < 5000 && Math.abs(p1 * qty - p2) < p2 * 0.35) {
+              if (p1 > 0.05 && p1 < 5000) {
+                const derivedQty = p2 / p1;
+                const nearestInt = Math.round(derivedQty);
+                if (nearestInt >= 1 && Math.abs(derivedQty - nearestInt) < 0.03) {
+                  qty = nearestInt;
+                } else if (qtyTokens.length === 0 && derivedQty > 0) {
+                  qty = Number(derivedQty.toFixed(4));
+                }
                 price = p1;
                 lineTotal = p2;
               } else {
@@ -5817,15 +5983,26 @@
           });
         });
 
-        if (selicUpdatedVal !== null && selicUpdatedVal > 0) {
+        if (selicSum > 0) {
           items.push({
             id: items.length + 1,
             monthRef: docMonth,
             txDate: "",
-            amount: selicUpdatedVal,
+            amount: selicSum,
             category: "b3_selic_sync",
-            desc: `Tesouro Selic 2031 — Valor Atualizado`,
-            detail: "Atualiza o saldo do Tesouro Selic na Reserva de Emergência e Renda Fixa."
+            desc: `Tesouro Direto / Selic — Valor Atualizado`,
+            detail: "Atualiza o saldo do Tesouro Direto na Reserva de Emergência e Renda Fixa."
+          });
+        }
+        if (cdbSum > 0) {
+          items.push({
+            id: items.length + 1,
+            monthRef: docMonth,
+            txDate: "",
+            amount: cdbSum,
+            category: "b3_cdb_sync",
+            desc: `CDB / Renda Fixa — Valor Atualizado`,
+            detail: "Atualiza o saldo de CDB na Reserva de Emergência e Renda Fixa."
           });
         }
       } else if (isCdbDoc) {
@@ -5883,6 +6060,8 @@
           });
         }
       } else {
+        let currentSectionDate = "";
+        let currentSectionMonth = docMonth;
         lines.forEach((line, idx) => {
           const u = line.toUpperCase();
           if (
@@ -5906,12 +6085,17 @@
           }
 
           const lDateMatch = line.match(/\b([0-2]\d|3[01])\/(0[1-9]|1[0-2])(?:\/(202[0-7]|2[0-7]))?\b/);
-          const rawYr = lDateMatch && lDateMatch[3] ? (lDateMatch[3].length === 2 ? `20${lDateMatch[3]}` : lDateMatch[3]) : docMonth.split("/")[1];
-          const normalizedTxDate = lDateMatch ? `${lDateMatch[1]}/${lDateMatch[2]}/${rawYr}` : "";
-          let itemMonth = docMonth;
-          if (!isCardBill && !forcedMonth && lDateMatch && isReasonableDocumentMonth(lDateMatch[2], rawYr)) {
-            itemMonth = `${lDateMatch[2]}/${rawYr}`;
+          if (lDateMatch) {
+            const rawYr = lDateMatch[3] ? (lDateMatch[3].length === 2 ? `20${lDateMatch[3]}` : lDateMatch[3]) : docMonth.split("/")[1];
+            currentSectionDate = `${lDateMatch[1]}/${lDateMatch[2]}/${rawYr}`;
+            if (!isCardBill && !forcedMonth && isReasonableDocumentMonth(lDateMatch[2], rawYr)) {
+              currentSectionMonth = `${lDateMatch[2]}/${rawYr}`;
+            } else if (isCardBill && !forcedMonth && lDateMatch[3] && isReasonableDocumentMonth(lDateMatch[2], rawYr)) {
+              currentSectionMonth = `${lDateMatch[2]}/${rawYr}`;
+            }
           }
+          const normalizedTxDate = currentSectionDate;
+          const itemMonth = forcedMonth ? docMonth : currentSectionMonth;
 
           const isBankStatement = !isCardBill && (
             detectedType === "Extrato de Banco" ||
@@ -6103,10 +6287,11 @@
           let category = "expense_visa";
           let defaultExpCat = "Avulsos";
 
+          const isBankCredit = isBankStatement && !isNegative && !isChargeOrFee && !isBradescoCardDebit;
           if (isChargeOrFee) {
             category = u.includes("SICREDI") ? "expense_sicredi" : "expense_visa";
             defaultExpCat = "Cartão: Encargos & Saques";
-          } else if (isCreditOrAdjustment) {
+          } else if (isCreditOrAdjustment || isBankCredit) {
             category = "extra_income";
             defaultExpCat = "Cartão: Créditos / Ajustes";
           } else {
@@ -6389,8 +6574,14 @@
           subscribeRealtime();
           renderAuthUI();
         }
-        sbClient.auth.onAuthStateChange(async (_event, session) => {
+        sbClient.auth.onAuthStateChange(async (event, session) => {
           activeUser = session?.user || null;
+          if (event === "PASSWORD_RECOVERY") {
+            const rb = document.getElementById("recoveryBox");
+            if (rb) rb.style.display = "block";
+            setSyncFeedback("info", "Digite sua nova senha abaixo para concluir a redefinição.");
+            openModal("syncModal");
+          }
           if (activeUser) {
             await pullStateFromSupabase();
             subscribeRealtime();
