@@ -763,7 +763,7 @@
         <div>
           <div class="brand-title">
             Planejamento Integrado
-            <span class="pill-version">v3.42</span>
+            <span class="pill-version">v3.43</span>
             <span class="tag tag-warn" id="syncStatusTag">Modo Local</span>
           </div>
           <div class="brand-sub">Orçamento Mensal • Reserva de Emergência (Selic + CDB + Caixa) • Carteira Buffett &amp; Barsi</div>
@@ -1571,8 +1571,9 @@
 
     let sbClient = createSupabaseInstance();
 
-    const STORAGE_KEY = "pi_planejamento_integrado_v342";
+    const STORAGE_KEY = "pi_planejamento_integrado_v343";
     const LEGACY_STORAGE_KEYS = [
+      "pi_planejamento_integrado_v342",
       "pi_planejamento_integrado_v341",
       "pi_planejamento_integrado_v340",
       "pi_planejamento_integrado_v339",
@@ -2168,12 +2169,34 @@
       });
     }
 
+    function toCanonicalMonthKey(rawKey) {
+      const s = String(rawKey || "").trim();
+      const iso = s.match(/^(202[0-9])-(0[1-9]|1[0-2])$/);
+      if (iso) return `${iso[2]}/${iso[1]}`;
+      if (/^(0[1-9]|1[0-2])\/(202[0-9])$/.test(s)) return s;
+      return "12/2026";
+    }
+
     function normalizeImportedState(parsed) {
       const base = cloneStateSafe(CLEAN_STATE);
+      if (parsed && parsed.selectedMonth) {
+        parsed.selectedMonth = toCanonicalMonthKey(parsed.selectedMonth);
+      }
       const monthsObj = {};
       if (parsed && parsed.months && typeof parsed.months === "object") {
-        for (const [k, v] of Object.entries(parsed.months)) {
-          monthsObj[k] = normalizeMonthObj(v);
+        for (const [rawK, v] of Object.entries(parsed.months)) {
+          const k = toCanonicalMonthKey(rawK);
+          const norm = normalizeMonthObj(v);
+          if (monthsObj[k]) {
+            const mergedLogs = [...(monthsObj[k].logs || []), ...(norm.logs || [])];
+            monthsObj[k] = normalizeMonthObj({
+              ...monthsObj[k],
+              ...norm,
+              logs: mergedLogs
+            });
+          } else {
+            monthsObj[k] = norm;
+          }
         }
       } else {
         monthsObj["12/2026"] = normalizeMonthObj(base.months["12/2026"]);
@@ -2545,6 +2568,7 @@
     }
 
     function ensureMonth(mmYYYY) {
+      mmYYYY = toCanonicalMonthKey(mmYYYY);
       if (!state.months[mmYYYY]) {
         state.months[mmYYYY] = {
           netSalaryOverride: null,
@@ -4498,7 +4522,12 @@
       renderAll();
     });
 
-    let monthPickerYear = Number((state.selectedMonth || "2026-12").slice(0, 4)) || 2026;
+    function parseYearFromMonthKey(mKey) {
+      const canon = toCanonicalMonthKey(mKey);
+      return Number(canon.split("/")[1]) || 2026;
+    }
+
+    let monthPickerYear = parseYearFromMonthKey(state.selectedMonth);
     const MONTH_SHORT_NAMES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
 
     function renderMonthPopover() {
@@ -4506,16 +4535,22 @@
       const grid = document.getElementById("monthPopoverGrid");
       if (!yearLabel || !grid) return;
       yearLabel.textContent = String(monthPickerYear);
+      const activeCanon = toCanonicalMonthKey(state.selectedMonth);
       grid.innerHTML = MONTH_SHORT_NAMES.map((name, idx) => {
-        const key = `${monthPickerYear}-${String(idx + 1).padStart(2, "0")}`;
-        const isActive = state.selectedMonth === key;
+        const key = `${String(idx + 1).padStart(2, "0")}/${monthPickerYear}`;
+        const isActive = activeCanon === key;
         const mObj = state.months && state.months[key];
+        const hasDocs = (state.importedDocs || []).some(d => d.monthRef === key);
         const hasData = Boolean(
-          mObj && (
-            (mObj.entries && mObj.entries.length > 0) ||
-            (mObj.dividends && mObj.dividends.length > 0) ||
-            Number(mObj.salaryNet || 0) > 0
-          )
+          hasDocs ||
+          (mObj && (
+            (mObj.logs && mObj.logs.length > 0) ||
+            Number(mObj.visa || 0) > 0 ||
+            Number(mObj.sicredi || 0) > 0 ||
+            Number(mObj.contributions || 0) > 0 ||
+            Number(mObj.extraIncome || 0) > 0 ||
+            (mObj.netSalaryOverride !== null && mObj.netSalaryOverride !== undefined)
+          ))
         );
         return `<button type="button" class="month-popover-item ${isActive ? "active" : ""} ${hasData ? "has-data" : ""}" data-month-pick="${key}">${name}</button>`;
       }).join("");
@@ -4527,7 +4562,7 @@
       if (!pop) return;
       const willOpen = !pop.classList.contains("open");
       if (willOpen) {
-        monthPickerYear = Number((state.selectedMonth || "2026-12").slice(0, 4)) || 2026;
+        monthPickerYear = parseYearFromMonthKey(state.selectedMonth);
         renderMonthPopover();
       }
       pop.classList.toggle("open", willOpen);
@@ -5110,22 +5145,76 @@
       return NaN;
     }
 
+    function extractB3ApiPrice(parsed) {
+      const t0 = parsed?.Trad?.[0];
+      const p = Number(t0?.scty?.SctyQtn?.curPrc ?? t0?.SctyQtn?.curPrc ?? t0?.scty?.SctyQtn?.prvsDayClsgPrc);
+      return Number.isFinite(p) && p > 0 ? p : NaN;
+    }
+
+    async function fetchTradingViewB3Batch(b3Assets) {
+      if (!b3Assets.length) return {};
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      try {
+        const tickers = b3Assets.map(a => `BMFBOVESPA:${normalizeTicker(a.ticker)}`);
+        const resp = await fetch("https://scanner.tradingview.com/brazil/scan", {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=UTF-8" },
+          body: JSON.stringify({
+            symbols: { tickers, query: { types: [] } },
+            columns: ["close", "name"]
+          }),
+          signal: controller.signal
+        });
+        if (!resp.ok) return {};
+        const json = await resp.json();
+        const map = {};
+        for (const row of json?.data || []) {
+          const sym = String(row?.s || "").replace(/^BMFBOVESPA:/i, "").toUpperCase();
+          const p = Number(row?.d?.[0]);
+          if (sym && Number.isFinite(p) && p > 0) {
+            map[sym] = p;
+          }
+        }
+        return map;
+      } catch {
+        return {};
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     async function fetchSingleQuote(asset, idx = 0) {
       if (getAssetClass(asset) === "RF" || asset.isSyntheticRF) return null;
       const syms = toMarketSymbols(asset);
       const cls = getAssetClass(asset);
       const bust = Date.now() + idx;
-      const yUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(syms.yahoo)}?interval=1d&range=5d&_=${bust}`;
 
-      // Alterna a ordem dos proxies para evitar 429 em rajadas
+      // 1. B3 Oficial (direto + proxies leves)
+      if (["ACOES", "FIIS", "INTL"].includes(cls)) {
+        const b3Url = `https://cotacao.b3.com.br/mds/api/v1/instrumentQuotation/${encodeURIComponent(syms.brapi)}`;
+        const directB3 = extractB3ApiPrice(await fetchJsonWithTimeout(b3Url, 4000));
+        if (Number.isFinite(directB3) && directB3 > 0) return { price: directB3, source: "B3 Oficial" };
+
+        const b3AllOrigins = await fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(b3Url)}&_=${bust}`, 7500);
+        if (b3AllOrigins?.contents) {
+          try {
+            const pB3 = extractB3ApiPrice(JSON.parse(b3AllOrigins.contents));
+            if (Number.isFinite(pB3) && pB3 > 0) return { price: pB3, source: "B3 Oficial" };
+          } catch {}
+        }
+      }
+
+      // 2. Yahoo Finance (query2 + query1 via múltiplos proxies)
+      const yUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(syms.yahoo)}?interval=1d&range=5d&_=${bust}`;
       const yahooProxies = [
-        { name: "Yahoo / CodeTabs", fn: async () => extractYahooPrice(await fetchJsonWithTimeout(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(yUrl)}`, 5500)) },
+        { name: "Yahoo / CorsProxy.io", fn: async () => extractYahooPrice(await fetchJsonWithTimeout(`https://corsproxy.io/?url=${encodeURIComponent(yUrl)}`, 7500)) },
         { name: "Yahoo / B3", fn: async () => {
-          const w = await fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(yUrl)}&_=${bust}`, 5500);
+          const w = await fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(yUrl)}&_=${bust}`, 8000);
           if (!w?.contents) return NaN;
           try { return extractYahooPrice(JSON.parse(w.contents)); } catch { return NaN; }
         }},
-        { name: "Yahoo / CorsProxy", fn: async () => extractYahooPrice(await fetchJsonWithTimeout(`https://corsproxy.org/?${encodeURIComponent(yUrl)}`, 5500)) }
+        { name: "Yahoo / CodeTabs", fn: async () => extractYahooPrice(await fetchJsonWithTimeout(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(yUrl)}`, 7500)) }
       ];
       const ordered = idx % 2 === 0 ? yahooProxies : [yahooProxies[1], yahooProxies[0], yahooProxies[2]];
 
@@ -5136,19 +5225,19 @@
         }
       }
 
-      // Google Finance via CodeTabs e AllOrigins
+      // 3. Google Finance via AllOrigins e CodeTabs
       if (["ACOES", "FIIS", "INTL"].includes(cls)) {
         const gfUrl = `https://www.google.com/finance/quote/${encodeURIComponent(syms.brapi)}:BVMF?hl=pt`;
-        const gfHtmlCt = await fetchTextWithTimeout(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(gfUrl)}`, 5500);
-        const gfP1 = extractGoogleFinancePrice(gfHtmlCt);
-        if (Number.isFinite(gfP1) && gfP1 > 0) return { price: gfP1, source: "Google Finance" };
-
-        const gfWrap = await fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(gfUrl)}&_=${bust}`, 5500);
+        const gfWrap = await fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(gfUrl)}&_=${bust}`, 7500);
         const gfP2 = extractGoogleFinancePrice(gfWrap?.contents);
         if (Number.isFinite(gfP2) && gfP2 > 0) return { price: gfP2, source: "Google Finance" };
+
+        const gfHtmlCt = await fetchTextWithTimeout(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(gfUrl)}`, 7500);
+        const gfP1 = extractGoogleFinancePrice(gfHtmlCt);
+        if (Number.isFinite(gfP1) && gfP1 > 0) return { price: gfP1, source: "Google Finance" };
       }
 
-      // Fallback Brapi individual
+      // 4. Fallback Brapi individual
       const brJson = await fetchJsonWithTimeout(`https://brapi.dev/api/quote/${encodeURIComponent(syms.brapi)}`, 4000);
       const brPrice = Number(brJson?.results?.[0]?.regularMarketPrice);
       if (Number.isFinite(brPrice) && brPrice > 0) {
@@ -5198,9 +5287,27 @@
           }
         }
 
-        // 2. Tenta Brapi individual apenas para ações principais suportadas sem token
+        // 2. Lote único via TradingView B3 Scanner (Ações, FIIs, ETFs e BDRs sem proxy)
+        const b3Assets = quotableAssets.filter(a => ["ACOES", "FIIS", "INTL"].includes(getAssetClass(a)) && !updatedSet.has(a.ticker));
+        if (b3Assets.length) {
+          const tvMap = await fetchTradingViewB3Batch(b3Assets);
+          for (const asset of b3Assets) {
+            const p = tvMap[normalizeTicker(asset.ticker)];
+            if (Number.isFinite(p) && p > 0) {
+              asset.price = Number(p.toFixed(2));
+              if (!asset.basePrice || asset.basePrice <= 0) asset.basePrice = asset.price;
+              asset.quoteStatus = "ok";
+              asset.quoteSource = "B3 / TradingView";
+              lastSource = "B3 / TradingView";
+              updatedSet.add(asset.ticker);
+              updatedCount++;
+            }
+          }
+        }
+
+        // 3. Fallback Brapi para ações principais se alguma ainda faltar
         const freeBrapiSet = new Set(["PETR4", "VALE3", "ITUB4", "MGLU3"]);
-        for (const asset of quotableAssets.filter(a => freeBrapiSet.has(normalizeTicker(a.ticker)))) {
+        for (const asset of quotableAssets.filter(a => !updatedSet.has(a.ticker) && freeBrapiSet.has(normalizeTicker(a.ticker)))) {
           const brJson = await fetchJsonWithTimeout(`https://brapi.dev/api/quote/${encodeURIComponent(toMarketSymbols(asset).brapi)}`, 3500);
           const p = Number(brJson?.results?.[0]?.regularMarketPrice);
           if (Number.isFinite(p) && p > 0) {
