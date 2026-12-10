@@ -763,7 +763,7 @@
         <div>
           <div class="brand-title">
             Planejamento Integrado
-            <span class="pill-version">v3.43</span>
+            <span class="pill-version">v3.44</span>
             <span class="tag tag-warn" id="syncStatusTag">Modo Local</span>
           </div>
           <div class="brand-sub">Orçamento Mensal • Reserva de Emergência (Selic + CDB + Caixa) • Carteira Buffett &amp; Barsi</div>
@@ -897,6 +897,13 @@
 
             <div style="margin-top:10px; height:260px;">
               <canvas id="radarChart"></canvas>
+            </div>
+            <div id="radarScrollWrap" style="display:none; margin-top:8px; padding:6px 10px; background:var(--surface-alt); border:1px solid var(--border); border-radius:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+                <span style="font-size:11px; font-weight:700; color:var(--text);">Navegar pelos meses no gráfico</span>
+                <span id="radarScrollLabel" style="font-size:11px; color:var(--muted);"></span>
+              </div>
+              <input type="range" id="radarScrollRange" min="0" max="0" value="0" style="width:100%; accent-color:var(--accent); cursor:pointer;">
             </div>
           </div>
 
@@ -1571,8 +1578,9 @@
 
     let sbClient = createSupabaseInstance();
 
-    const STORAGE_KEY = "pi_planejamento_integrado_v343";
+    const STORAGE_KEY = "pi_planejamento_integrado_v344";
     const LEGACY_STORAGE_KEYS = [
+      "pi_planejamento_integrado_v343",
       "pi_planejamento_integrado_v342",
       "pi_planejamento_integrado_v341",
       "pi_planejamento_integrado_v340",
@@ -1945,6 +1953,17 @@
           }
         }
 
+        const descUpperRec = String(l.desc || "").toUpperCase();
+        if (descUpperRec.includes("CAPITALIZACAO") || descUpperRec.includes("CAPITALIZAÇÃO")) {
+          continue;
+        }
+        if (["expense_visa", "expense_sicredi", "expense_bill"].includes(l.type) && (
+          (descUpperRec.includes("SICREDI") && (descUpperRec.includes("PAGTO COBRANCA") || descUpperRec.includes("PAGTO FATURA") || descUpperRec.includes("PGTO"))) ||
+          descUpperRec.includes("PAGAMENTO DE FATURA") ||
+          descUpperRec.includes("PGTO FATURA")
+        )) {
+          l.type = "card_bill_debit";
+        }
         if (["expense_visa", "expense_sicredi", "expense_bill"].includes(l.type) && (isSummaryOrFooterLine(l.desc) || isCardRateTableLine(l.desc))) {
           continue;
         }
@@ -2782,31 +2801,46 @@
     }
 
     function getFixedIncomeTotalsFromStateAndLogs() {
-      let selicFromLogs = 0;
-      let cdbFromLogs = 0;
+      let latestSelicSnap = null;
+      let latestCdbSnap = null;
+      let selicNetFlow = 0;
+      let cdbNetFlow = 0;
 
-      Object.values(state.months || {}).forEach(m => {
+      const orderedMonths = Object.keys(state.months || {}).sort((a, b) => {
+        const [ma, ya] = a.split("/").map(Number);
+        const [mb, yb] = b.split("/").map(Number);
+        return (ya * 100 + ma) - (yb * 100 + mb);
+      });
+
+      orderedMonths.forEach(mk => {
+        const m = state.months[mk];
         (m.logs || []).forEach(l => {
           const amt = Number(l.amount || 0);
           if (!amt) return;
           const u = `${l.type || ""} ${l.desc || ""}`.toUpperCase();
-          if (l.type === "reserve_cdb" || (l.type === "reserve_selic" && u.includes("CDB")) || u.includes("APLICACAO CDB") || u.includes("APLICAÇÃO CDB")) {
-            cdbFromLogs = Number((cdbFromLogs + amt).toFixed(2));
+          if (l.type === "b3_selic_sync") {
+            latestSelicSnap = amt;
+          } else if (l.type === "b3_cdb_sync") {
+            latestCdbSnap = amt;
+          } else if (l.type === "reserve_cdb" || (l.type === "reserve_selic" && u.includes("CDB")) || u.includes("APLICACAO CDB") || u.includes("APLICAÇÃO CDB")) {
+            cdbNetFlow = Number((cdbNetFlow + amt).toFixed(2));
           } else if (l.type === "cdb_redeem" || u.includes("RESG/VENCTO CDB") || u.includes("RESGATE CDB")) {
-            cdbFromLogs = Math.max(0, Number((cdbFromLogs - amt).toFixed(2)));
-          } else if (l.type === "b3_selic_sync" || l.type === "reserve_selic" || u.includes("TESOURO SELIC")) {
-            selicFromLogs = Number((selicFromLogs + amt).toFixed(2));
+            cdbNetFlow = Math.max(0, Number((cdbNetFlow - amt).toFixed(2)));
+          } else if (l.type === "reserve_selic" || u.includes("TESOURO SELIC")) {
+            selicNetFlow = Number((selicNetFlow + amt).toFixed(2));
           }
         });
       });
 
-      const selicVal = Math.max(Number(state.selicBalance || 0), selicFromLogs);
-      const cdbVal = Math.max(Number(state.cdbBalance || 0), cdbFromLogs);
-      return { selicVal, cdbVal };
+      const stateSelic = Number(state.selicBalance || 0);
+      const stateCdb = Number(state.cdbBalance || 0);
+      const selicVal = stateSelic > 0 ? stateSelic : (latestSelicSnap !== null ? latestSelicSnap : selicNetFlow);
+      const cdbVal = stateCdb > 0 ? stateCdb : (latestCdbSnap !== null ? latestCdbSnap : cdbNetFlow);
+      return { selicVal: Number(selicVal.toFixed(2)), cdbVal: Number(cdbVal.toFixed(2)) };
     }
 
     function getEffectiveAssetsList() {
-      const list = (state.assets || []).map(a => ({ ...a }));
+      const list = (state.assets || []).filter(a => Number(a.qty || 0) > 0.0001).map(a => ({ ...a }));
       const { selicVal, cdbVal } = getFixedIncomeTotalsFromStateAndLogs();
 
       const hasSelic = list.some(a =>
@@ -3343,7 +3377,7 @@
       // Coluna 2: se "Pagaram no Mês" ativo, mostra apenas dividendos pagos no mês; senão mostra proventos + aportes/reservas
       const dividendOnlyLogs = divLogs.slice().reverse();
       const reserveOrBuyLogs = (mData.logs || [])
-        .filter(l => ["reserve_selic", "reserve_cdb", "reserve_cash", "cdb_redeem", "b3_selic_sync", "b3_cdb_sync", "b3_cash_op", "asset_buy"].includes(l.type))
+        .filter(l => ["reserve_selic", "reserve_cdb", "reserve_cash", "cdb_redeem", "b3_selic_sync", "b3_cdb_sync", "b3_cash_op", "asset_buy", "asset_sell"].includes(l.type))
         .slice()
         .reverse();
 
@@ -3386,9 +3420,11 @@
           ? "Provento"
           : l.type === "asset_buy"
             ? "Compra"
-            : l.type === "b3_cash_op"
-              ? "Operação B3"
-              : "Reserva / Aporte";
+            : l.type === "asset_sell"
+              ? "Venda"
+              : l.type === "b3_cash_op"
+                ? "Operação B3"
+                : "Reserva / Aporte";
         return `
           <div class="compact-entry ${l.kind === "provento" ? "highlight-entry" : ""}" style="padding:8px 10px;">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
@@ -3732,7 +3768,7 @@
         }
       });
       const monthDivReceived = getMonthDividendTotal(mData);
-      const totalDividendsAccum = Math.max(Number(state.dividends90d || 0), Number(sumAllDivLogs.toFixed(2)));
+      const totalDividendsAccum = Number(sumAllDivLogs.toFixed(2));
       state.dividends90d = totalDividendsAccum;
       const avgMonthlyDiv = monthsWithDivCount > 0 ? totalDividendsAccum / monthsWithDivCount : estMonthlyDiv;
 
@@ -3887,6 +3923,10 @@
       }
       return Number(sum.toFixed(2));
     }
+
+    let radarScrollOffset = null;
+    let radarScrollBound = false;
+    const RADAR_WINDOW_SIZE = 14;
 
     function renderChart(startWealth, baseAporte, goalVal) {
       const ctx = document.getElementById("radarChart").getContext("2d");
@@ -4079,9 +4119,45 @@
               }
             ];
 
+        const scrollWrap = document.getElementById("radarScrollWrap");
+        const scrollRange = document.getElementById("radarScrollRange");
+        const scrollLabel = document.getElementById("radarScrollLabel");
+        let displayLabels = labels;
+        let displayDatasets = datasets;
+
+        if (labels.length > RADAR_WINDOW_SIZE) {
+          const maxOff = labels.length - RADAR_WINDOW_SIZE;
+          if (radarScrollOffset === null || radarScrollOffset > maxOff) {
+            radarScrollOffset = maxOff;
+          }
+          radarScrollOffset = Math.max(0, Math.min(maxOff, radarScrollOffset));
+          displayLabels = labels.slice(radarScrollOffset, radarScrollOffset + RADAR_WINDOW_SIZE);
+          displayDatasets = datasets.map(ds => ({
+            ...ds,
+            data: ds.data.slice(radarScrollOffset, radarScrollOffset + RADAR_WINDOW_SIZE)
+          }));
+          if (scrollWrap && scrollRange && scrollLabel) {
+            scrollWrap.style.display = "block";
+            scrollRange.min = "0";
+            scrollRange.max = String(maxOff);
+            scrollRange.value = String(radarScrollOffset);
+            scrollLabel.textContent = `${displayLabels[0]} → ${displayLabels[displayLabels.length - 1]} (${radarScrollOffset + 1}-${radarScrollOffset + displayLabels.length} de ${labels.length})`;
+            if (!radarScrollBound) {
+              radarScrollBound = true;
+              scrollRange.addEventListener("input", () => {
+                radarScrollOffset = Number(scrollRange.value || 0);
+                renderChart(startWealth, baseAporte, goalVal);
+              });
+            }
+          }
+        } else {
+          radarScrollOffset = null;
+          if (scrollWrap) scrollWrap.style.display = "none";
+        }
+
         if (chartInstance) chartInstance.destroy();
         chartInstance = new Chart(ctx, {
-          data: { labels, datasets },
+          data: { labels: displayLabels, datasets: displayDatasets },
           options: {
             responsive: true,
             maintainAspectRatio: false,
@@ -5425,8 +5501,8 @@
         if (!hasMoney && !hasDate && merged.length > 0) {
           const prev = merged[merged.length - 1];
           const next = String(rawLines[i + 1] || "").trim();
-          // Se a linha anterior já tem valor + texto e a próxima linha tem valor sem descrição clara, esta linha pertence à próxima transação
-          if (moneyRx.test(prev) && /[A-ZÀ-Ú]{3,}/.test(prev) && next && moneyRx.test(next) && !/[A-ZÀ-Ú]{4,}/.test(next)) {
+          // Só antecipa descrição para a próxima linha se ela NÃO tiver valor/data e a próxima linha tiver APENAS valor (sem texto)
+          if (moneyRx.test(prev) && /[A-ZÀ-Ú]{3,}/.test(prev) && next && moneyRx.test(next) && !/[A-ZÀ-Ú]{3,}/.test(next.replace(moneyRx, "").replace(dateRx, ""))) {
             pendingDesc = t;
             continue;
           }
@@ -5591,15 +5667,73 @@
       return cryptoMatch ? cryptoMatch[1] : null;
     }
 
+    function normalizeTextForDedup(txt) {
+      return String(txt || "")
+        .toUpperCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^A-Z0-9]/g, "");
+    }
+
+    function isDuplicateItemInMonth(monthRef, it) {
+      const mObj = state.months[monthRef];
+      if (!mObj || !Array.isArray(mObj.logs)) return false;
+      const amt = Number(it.amount || 0);
+      const itDate = String(it.txDate || "").slice(0, 5);
+      const itTicker = normalizeTicker(it.ticker || "");
+      const itNorm = normalizeTextForDedup(it.desc || "");
+
+      return mObj.logs.some(l => {
+        if (Math.abs(Number(l.amount || 0) - amt) > 0.02) return false;
+        const lDate = String(l.txDate || "").slice(0, 5);
+        const lTicker = normalizeTicker(l.ticker || "");
+        const lNorm = normalizeTextForDedup(l.desc || "");
+
+        if (it.category === "dividend_received") {
+          if (l.type !== "dividend_received") return false;
+          if (itTicker && lTicker && itTicker !== lTicker) return false;
+          if (itDate && lDate && itDate !== lDate) return false;
+          if (itTicker && lTicker && itTicker === lTicker) return true;
+          return (itDate && lDate && itDate === lDate) || (itNorm && lNorm && (itNorm === lNorm || itNorm.slice(0, 12) === lNorm.slice(0, 12)));
+        }
+
+        if (["expense_visa", "expense_sicredi", "expense_bill"].includes(it.category)) {
+          if (!["expense_visa", "expense_sicredi", "expense_bill"].includes(l.type)) return false;
+          if (itDate && lDate && itDate !== lDate) return false;
+          return (itNorm && lNorm && (itNorm === lNorm || itNorm.slice(0, 10) === lNorm.slice(0, 10))) || Boolean(itDate && lDate && itDate === lDate);
+        }
+
+        if (it.category === "b3_position") {
+          if (it.isSnapshot) return false;
+          if (!["asset_buy", "asset_sell"].includes(l.type)) return false;
+          if (itTicker && lTicker && itTicker !== lTicker) return false;
+          if (itDate && lDate && itDate !== lDate) return false;
+          return itTicker && lTicker && itTicker === lTicker;
+        }
+
+        if (it.category === "b3_selic_sync" || it.category === "b3_cdb_sync") {
+          return l.type === it.category;
+        }
+
+        if (it.category === "payslip_net") {
+          return l.type === "payslip_net";
+        }
+
+        if (l.type !== it.category) return false;
+        if (itDate && lDate && itDate !== lDate) return false;
+        return (itDate && lDate) || (itNorm && lNorm && itNorm.slice(0, 12) === lNorm.slice(0, 12));
+      });
+    }
+
     function hasExistingMatch(monthRef, amount, category) {
       const mObj = state.months[monthRef];
       if (!mObj || !Array.isArray(mObj.logs)) return false;
       return mObj.logs.some(
-        l => l.type === category && Math.abs(Number(l.amount || 0) - Number(amount || 0)) < 0.01
+        l => l.type === category && Math.abs(Number(l.amount || 0) - Number(amount || 0)) < 0.02
       );
     }
 
-    function upsertAssetPosition(ticker, qtyDelta, price, totalOp, side) {
+    function upsertAssetPosition(ticker, qtyDelta, price, totalOp, side, isSnapshot = false) {
       const cleanTicker = normalizeTicker(ticker);
       if (!cleanTicker) return;
       const meta = ASSET_CATALOG[cleanTicker] || {
@@ -5634,12 +5768,29 @@
       }
 
       const q = Math.abs(Number(qtyDelta || 0));
-      const unitP = Number(price || 0) > 0
+      let unitP = Number(price || 0) > 0
         ? Number(price)
         : (q > 0 && Number(totalOp || 0) > 0 ? Number((Number(totalOp) / q).toFixed(2)) : Number(asset.price || 0));
 
+      if (q > 1 && Number(totalOp || 0) > 0 && Math.abs(unitP - Number(totalOp)) < 0.05) {
+        unitP = Number((Number(totalOp) / q).toFixed(2));
+      }
+
+      if (isSnapshot) {
+        asset.qty = q <= 0.0001 ? 0 : Number(q.toFixed(6));
+        if (unitP > 0) {
+          asset.basePrice = Number(unitP.toFixed(2));
+          asset.price = Number(unitP.toFixed(2));
+          if (!asset.avgPrice || asset.avgPrice <= 0 || asset.avgPrice > unitP * 4) {
+            asset.avgPrice = asset.price;
+          }
+        }
+        return;
+      }
+
       if (side === "debito" || side === "venda") {
-        asset.qty = Math.max(0, Number((Number(asset.qty || 0) - q).toFixed(6)));
+        const nextQ = Number((Number(asset.qty || 0) - q).toFixed(6));
+        asset.qty = nextQ <= 0.0001 ? 0 : nextQ;
       } else if (q > 0) {
         const prevQty = Number(asset.qty || 0);
         const prevAvg = Number(asset.avgPrice || unitP || 0);
@@ -5968,6 +6119,7 @@
             amount: absTotal,
             category: "b3_position",
             isSnapshot: true,
+            isFullPortfolioSnapshot: aggregatedByTicker.size >= 3,
             ticker: entry.ticker,
             qty: finalQty,
             price: Number(entry.price.toFixed(2)),
@@ -6090,38 +6242,49 @@
             continue;
           }
 
-          if (ticker) {
-            const effectiveQty = qty > 0 ? (side === "debito" ? -qty : qty) : (unitPrice > 0 ? Number((opValue / unitPrice).toFixed(4)) : 1);
-            const effPrice = unitPrice > 0 ? unitPrice : (Math.abs(effectiveQty) > 0 ? Number((opValue / Math.abs(effectiveQty)).toFixed(2)) : opValue);
-            const cur = positionByTicker.get(ticker) || { ticker, qty: 0, price: effPrice, total: 0, side };
-            cur.qty = Number((cur.qty + effectiveQty).toFixed(6));
+          const isBuyOrSellMov =
+            movU.includes("COMPRA") ||
+            movU.includes("VENDA") ||
+            movU.includes("TRANSFERÊNCIA - LIQUIDAÇÃO") ||
+            movU.includes("TRANSFERENCIA - LIQUIDACAO") ||
+            movU.includes("DESDOBRAMENTO") ||
+            movU.includes("BONIFIC") ||
+            qty > 0;
+
+          if (ticker && isBuyOrSellMov) {
+            let cleanQty = qty;
+            if (cleanQty <= 0 && unitPrice > 0 && opValue >= unitPrice * 0.95) {
+              const est = opValue / unitPrice;
+              if (Math.abs(est - Math.round(est)) < 0.03) cleanQty = Math.round(est);
+            }
+            if (cleanQty > 0 && Math.abs(cleanQty - Math.round(cleanQty)) < 0.02) {
+              cleanQty = Math.round(cleanQty);
+            }
+            if (cleanQty <= 0) continue;
+
+            const effPrice = unitPrice > 0 ? unitPrice : Number((opValue / cleanQty).toFixed(2));
+            const signedQty = side === "debito" ? -cleanQty : cleanQty;
+            items.push({
+              id: items.length + 1,
+              monthRef: lineMonth,
+              txDate: currentMovDate || extractLineDate(line),
+              amount: opValue,
+              category: "b3_position",
+              isSnapshot: false,
+              ticker,
+              qty: cleanQty,
+              price: Number(effPrice.toFixed(2)),
+              side: side === "debito" ? "venda" : "compra",
+              desc: `${ticker} — ${side === "debito" ? "Venda" : "Compra"} ${cleanQty} un. (${fmtBRL(effPrice)})`,
+              detail: `Movimentação B3 em ${formatMonthShort(lineMonth)} (${lineMonth}) • ${fmtBRL(opValue)}.`
+            });
+            const cur = positionByTicker.get(ticker) || { ticker, qty: 0, price: effPrice, total: 0 };
+            cur.qty = Number((cur.qty + signedQty).toFixed(6));
             cur.price = effPrice;
             cur.total = Number((cur.total + (side === "debito" ? -opValue : opValue)).toFixed(2));
-            cur.side = cur.qty < 0 ? "debito" : "credito";
             positionByTicker.set(ticker, cur);
           }
         }
-
-        positionByTicker.forEach(entry => {
-          const absQty = Math.abs(entry.qty);
-          if (absQty > 0 || Math.abs(entry.total) > 0) {
-            const finalQty = absQty > 0 ? absQty : 1;
-            const absTotal = Math.abs(entry.total) > 0 ? Math.abs(entry.total) : Number((finalQty * entry.price).toFixed(2));
-            items.push({
-              id: items.length + 1,
-              monthRef: docMonth,
-              txDate: "",
-              amount: absTotal,
-              category: "b3_position",
-              ticker: entry.ticker,
-              qty: finalQty,
-              price: Number(entry.price.toFixed(2)),
-              side: entry.qty < 0 ? "debito" : "credito",
-              desc: `${entry.ticker} — ${finalQty} un. • Cotação ${fmtBRL(entry.price)}`,
-              detail: `Posição calculada na Carteira Buffett/Barsi • Subtotal ${fmtBRL(absTotal)}.`
-            });
-          }
-        });
 
         if (selicAccum > 0) {
           items.push({
@@ -6150,18 +6313,29 @@
         let selicSum = 0;
         let cdbSum = 0;
 
+        const isBoundaryLine = txt => {
+          const tu = String(txt || "").toUpperCase();
+          return /\b([A-Z]{4}(?:3|4|5|6|11))\b/.test(tu) ||
+            tu.includes("TESOURO") ||
+            /\b(CDB|LCI|LCA)\b/.test(tu) ||
+            tu.startsWith("TOTAL");
+        };
+
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
           const u = line.toUpperCase();
-          if (u.includes("TESOURO SELIC") || u.includes("TESOURO DIRETO") || u.includes("TESOURO IPCA") || u.includes("TESOURO PREFIXADO") || /\bLFT\b/.test(u)) {
-            const block = `${line} ${lines[i + 1] || ""} ${lines[i + 2] || ""}`;
-            const vals = [...block.matchAll(/(\d{1,3}(?:\.\d{3})*,\d{2})/g)].map(m => parseMoneyPt(m[1])).filter(v => v > 0);
+          if (u.includes("TESOURO SELIC") || u.includes("TESOURO DIRETO") || u.includes("TESOURO IPCA") || u.includes("TESOURO PREFIXADO") || u.includes("TESOURO RENDA+") || u.includes("TESOURO EDUCA+") || /\bLFT\b|\bNTN-?B\b/.test(u)) {
+            let block = line;
+            if (lines[i + 1] && !isBoundaryLine(lines[i + 1])) { block += " " + lines[i + 1]; i++; }
+            if (lines[i + 1] && !isBoundaryLine(lines[i + 1])) { block += " " + lines[i + 1]; i++; }
+            const vals = [...block.matchAll(/(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/g)].map(m => parseMoneyPt(m[1])).filter(v => v > 0);
             if (vals.length) selicSum = Number((selicSum + vals[vals.length - 1]).toFixed(2));
             continue;
           }
-          if (u.includes("CDB") || u.includes("LCI") || u.includes("LCA")) {
-            const block = `${line} ${lines[i + 1] || ""}`;
-            const vals = [...block.matchAll(/(\d{1,3}(?:\.\d{3})*,\d{2})/g)].map(m => parseMoneyPt(m[1])).filter(v => v > 0);
+          if (/\b(CDB|LCI|LCA)\b/.test(u)) {
+            let block = line;
+            if (lines[i + 1] && !isBoundaryLine(lines[i + 1])) { block += " " + lines[i + 1]; i++; }
+            const vals = [...block.matchAll(/(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/g)].map(m => parseMoneyPt(m[1])).filter(v => v > 0);
             if (vals.length) cdbSum = Number((cdbSum + vals[vals.length - 1]).toFixed(2));
             continue;
           }
@@ -6169,9 +6343,14 @@
           const tickerMatch = u.match(/\b([A-Z]{4}(?:3|4|5|6|11))\b/);
           if (tickerMatch) {
             const ticker = tickerMatch[1];
-            const windowText = `${line} ${lines[i + 1] || ""} ${lines[i + 2] || ""}`;
+            let windowText = line;
+            if (lines[i + 1] && !isBoundaryLine(lines[i + 1])) {
+              windowText += " " + lines[i + 1];
+              if (lines[i + 2] && !isBoundaryLine(lines[i + 2])) {
+                windowText += " " + lines[i + 2];
+              }
+            }
             const moneyMatches = [...windowText.matchAll(/R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})/gi)].map(m => parseMoneyPt(m[1]));
-            // Remove valores monetários e percentuais antes de extrair a quantidade
             const strippedForQty = windowText
               .replace(/R\$\s*\d{1,3}(?:\.\d{3})*,\d{2}/gi, " ")
               .replace(/\d+(?:[.,]\d+)?\s*%/g, " ");
@@ -6188,13 +6367,11 @@
             if (moneyMatches.length >= 2) {
               const p1 = moneyMatches[0];
               const p2 = moneyMatches[moneyMatches.length - 1];
-              if (p1 > 0.05 && p1 < 5000) {
+              if (p1 > 0.05 && p1 < 500) {
                 const derivedQty = p2 / p1;
                 const nearestInt = Math.round(derivedQty);
                 if (nearestInt >= 1 && Math.abs(derivedQty - nearestInt) < 0.03) {
                   qty = nearestInt;
-                } else if (qtyTokens.length === 0 && derivedQty > 0) {
-                  qty = Number(derivedQty.toFixed(4));
                 }
                 price = p1;
                 lineTotal = p2;
@@ -6207,8 +6384,16 @@
               price = qty > 0 ? Number((lineTotal / qty).toFixed(2)) : lineTotal;
             }
 
+            if (qty > 1 && lineTotal > 0 && Math.abs(price - lineTotal) < 0.05) {
+              price = Number((lineTotal / qty).toFixed(2));
+            }
+
             if (lineTotal > 0 && price > 0) {
-              const cur = aggregatedByTicker.get(ticker) || { ticker, qty: 0, price, total: 0 };
+              const prev = aggregatedByTicker.get(ticker);
+              if (prev && Math.abs(prev.qty - qty) < 0.01 && Math.abs(prev.total - lineTotal) < 0.05) {
+                continue;
+              }
+              const cur = prev || { ticker, qty: 0, price, total: 0 };
               cur.qty = Number((cur.qty + qty).toFixed(6));
               cur.total = Number((cur.total + lineTotal).toFixed(2));
               cur.price = price;
@@ -6408,8 +6593,9 @@
           const du = desc.toUpperCase();
 
           // Reconhecimento automático de proventos e movimentações do extrato Bradesco
-          const isCapitalizacao = du.includes("CAPITALIZACAO") || du.includes("CAPITALIZAÇÃO");
-          const isBradescoDividend = !isCapitalizacao && (
+          const isCapitalizacao = du.includes("CAPITALIZACAO") || du.includes("CAPITALIZAÇÃO") || du.includes("TITULO DE CAP");
+          if (isCapitalizacao) return;
+          const isBradescoDividend = (
             du.includes("PGTO REND - B3") ||
             du.includes("PGTO REND") ||
             du.includes("PAG JSCP") ||
@@ -6427,7 +6613,13 @@
           const isBradescoCdbApply = du.includes("APLICACAO CDB") || du.includes("APLICAÇÃO CDB");
           const isBradescoCdbRedeem = du.includes("RESG/VENCTO CDB") || du.includes("RESGATE CDB");
           const isBradescoB3Op = du.includes("INV/ OP NA B3") || du.includes("INV/OP NA B3");
-          const isBradescoCardDebit = du.includes("GASTO C CREDITO") || du.includes("GASTO C/ CREDITO") || du.includes("PAGAMENTO DE FATURA") || du.includes("PGTO FATURA");
+          const isBradescoCardDebit =
+            du.includes("GASTO C CREDITO") ||
+            du.includes("GASTO C/ CREDITO") ||
+            du.includes("PAGAMENTO DE FATURA") ||
+            du.includes("PGTO FATURA") ||
+            (isBankStatement && du.includes("SICREDI") && (du.includes("PAGTO COBRANCA") || du.includes("PGTO") || du.includes("BOLETO"))) ||
+            (isBankStatement && (du.includes("FATURA VISA") || du.includes("FATURA SICREDI") || du.includes("FATURA CARTAO") || du.includes("FATURA CARTÃO")));
 
           if (isBradescoDividend) {
             const resolvedTicker = resolveBradescoCompanyToTicker(desc + " " + line);
@@ -6539,14 +6731,20 @@
           let defaultExpCat = "Avulsos";
 
           const isBankCredit = isBankStatement && !isNegative && !isChargeOrFee && !isBradescoCardDebit;
+          if (isBankCredit && (du.includes("ADIANTAMENTO") || du.includes("SALARIO") || du.includes("SALÁRIO") || du.includes("VENCIMENTO"))) {
+            const mExisting = state.months && state.months[itemMonth];
+            if (mExisting && Number(mExisting.netSalaryOverride || 0) > 0) {
+              return;
+            }
+          }
           if (isChargeOrFee) {
-            category = u.includes("SICREDI") ? "expense_sicredi" : "expense_visa";
+            category = isBankStatement ? "expense_bill" : (u.includes("SICREDI") ? "expense_sicredi" : "expense_visa");
             defaultExpCat = "Cartão: Encargos & Saques";
           } else if (isCreditOrAdjustment || isBankCredit) {
             category = "extra_income";
             defaultExpCat = "Cartão: Créditos / Ajustes";
           } else {
-            category = u.includes("SICREDI") ? "expense_sicredi" : (isCardBill ? "expense_visa" : "expense_bill");
+            category = isBankStatement ? "expense_bill" : (u.includes("SICREDI") ? "expense_sicredi" : (isCardBill ? "expense_visa" : "expense_bill"));
           }
 
           const learned = getLearnedCategory(desc, defaultExpCat);
@@ -6647,6 +6845,8 @@
 
       const touchedMonths = new Set();
       let lastAppliedMonth = state.selectedMonth;
+      let appliedCount = 0;
+      let skippedDuplicatesCount = 0;
 
       for (const batchFile of filesToApply) {
         const alreadyImported = state.importedDocs.some(
@@ -6655,10 +6855,31 @@
         if (alreadyImported && !forceDuplicateImport && filesToApply.length > 1) {
           continue;
         }
+
+        const snapshotTickersInBatch = new Set(
+          (batchFile.items || [])
+            .filter(x => x.category === "b3_position" && x.isFullPortfolioSnapshot && x.ticker)
+            .map(x => normalizeTicker(x.ticker))
+        );
+        if (snapshotTickersInBatch.size >= 3) {
+          (state.assets || []).forEach(a => {
+            const cls = getAssetClass(a);
+            if (cls !== "RF" && !snapshotTickersInBatch.has(normalizeTicker(a.ticker))) {
+              a.qty = 0;
+            }
+          });
+        }
+
         for (const it of batchFile.items) {
         const mRef = it.monthRef || state.selectedMonth;
         const mObj = ensureMonth(mRef);
         touchedMonths.add(mRef);
+
+        if (!forceDuplicateImport && isDuplicateItemInMonth(mRef, it)) {
+          skippedDuplicatesCount++;
+          continue;
+        }
+        appliedCount++;
 
         if (it.category === "payslip_net") {
           mObj.netSalaryOverride = Number(it.amount.toFixed(2));
@@ -6681,10 +6902,11 @@
             amount: it.amount
           });
         } else if (it.category === "b3_position") {
-          upsertAssetPosition(it.ticker, it.qty || 1, it.price || 0, it.amount, it.side || "credito");
+          upsertAssetPosition(it.ticker, it.qty || 1, it.price || 0, it.amount, it.side || "credito", Boolean(it.isSnapshot));
+          const logType = it.isSnapshot ? "b3_position_sync" : (it.side === "venda" || it.side === "debito" ? "asset_sell" : "asset_buy");
           mObj.logs.push({
             id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            type: it.isSnapshot ? "b3_position_sync" : "asset_buy",
+            type: logType,
             ticker: it.ticker,
             txDate: it.txDate || "",
             desc: it.desc,
@@ -6809,9 +7031,10 @@
       saveState();
       closeModal("importModal");
       renderAll();
+      const dupSuffix = skippedDuplicatesCount > 0 ? ` (${skippedDuplicatesCount} item(ns) já lançado(s) ignorado(s))` : "";
       showToast(filesToApply.length > 1
-        ? `${filesToApply.length} anexos aplicados e totais recalculados!`
-        : `Anexo aplicado em ${formatMonthShort(lastAppliedMonth)} (${lastAppliedMonth}) e totais recalculados!`);
+        ? `${filesToApply.length} anexos processados: ${appliedCount} novo(s)${dupSuffix}!`
+        : `Anexo aplicado em ${formatMonthShort(lastAppliedMonth)}: ${appliedCount} novo(s)${dupSuffix}!`);
     });
 
     async function initApp() {
