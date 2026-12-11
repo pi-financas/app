@@ -763,7 +763,7 @@
         <div>
           <div class="brand-title">
             Planejamento Integrado
-            <span class="pill-version">v3.44</span>
+            <span class="pill-version">v3.45</span>
             <span class="tag tag-warn" id="syncStatusTag">Modo Local</span>
           </div>
           <div class="brand-sub">Orçamento Mensal • Reserva de Emergência (Selic + CDB + Caixa) • Carteira Buffett &amp; Barsi</div>
@@ -898,12 +898,16 @@
             <div style="margin-top:10px; height:260px;">
               <canvas id="radarChart"></canvas>
             </div>
-            <div id="radarScrollWrap" style="display:none; margin-top:8px; padding:6px 10px; background:var(--surface-alt); border:1px solid var(--border); border-radius:10px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+            <div id="radarScrollWrap" style="display:none; margin-top:8px; padding:8px 10px; background:var(--surface-soft); border:1px solid var(--border); border-radius:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
                 <span style="font-size:11px; font-weight:700; color:var(--text);">Navegar pelos meses no gráfico</span>
                 <span id="radarScrollLabel" style="font-size:11px; color:var(--muted);"></span>
               </div>
-              <input type="range" id="radarScrollRange" min="0" max="0" value="0" style="width:100%; accent-color:var(--accent); cursor:pointer;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <button type="button" class="btn" id="radarScrollLeftBtn" style="padding:2px 9px; font-size:13px; line-height:1.2;" title="Voltar meses">◀</button>
+                <input type="range" id="radarScrollRange" min="0" max="0" value="0" style="flex:1; accent-color:var(--accent); cursor:grab; height:8px;">
+                <button type="button" class="btn" id="radarScrollRightBtn" style="padding:2px 9px; font-size:13px; line-height:1.2;" title="Avançar meses">▶</button>
+              </div>
             </div>
           </div>
 
@@ -1578,8 +1582,9 @@
 
     let sbClient = createSupabaseInstance();
 
-    const STORAGE_KEY = "pi_planejamento_integrado_v344";
+    const STORAGE_KEY = "pi_planejamento_integrado_v345";
     const LEGACY_STORAGE_KEYS = [
+      "pi_planejamento_integrado_v344",
       "pi_planejamento_integrado_v343",
       "pi_planejamento_integrado_v342",
       "pi_planejamento_integrado_v341",
@@ -1726,6 +1731,7 @@
     function normalizeMerchantKey(desc) {
       return String(desc || "")
         .toUpperCase()
+        .replace(/\(\s*\d{2}\/\d{2}(?:\/\d{2,4})?\s*\)/g, " ")
         .replace(/\b\d{2}\/\d{2}(?:\/\d{2,4})?\b/g, " ")
         .replace(/\b\d{1,2}\s*\/\s*\d{1,2}\b/g, " ")
         .replace(/\b\d{4,}\b/g, " ")
@@ -1845,8 +1851,17 @@
         u.includes("(=)TOTAL DA FATURA") ||
         u.includes("(+)DESPESAS LOCAIS") ||
         u.includes("TOTAL DA FATURA EM REAL") ||
+        u.includes("VALOR DA FATURA ANTERIOR") ||
+        u.includes("VALOR DA FATURA:") ||
+        u.includes("GASTOS REFERENTES AO CART") ||
+        u.includes("MELHOR DATA DE COMPRA") ||
         u.includes("PAGAMENTO MÍNIMO") ||
         u.includes("PAGAMENTO MINIMO") ||
+        u.includes("PAGAMENTO REALIZADO") ||
+        u.includes("PAGAMENTOS REALIZADOS") ||
+        u.includes("RESUMO DA FATURA") ||
+        u.includes("LIMITE DISPON") ||
+        u.includes("LIMITE TOTAL") ||
         u.includes("TOTAL PARA ") ||
         u.includes("SALDO ANTERIOR") ||
         u.includes("LIMITE DE CRÉDITO") ||
@@ -2093,7 +2108,7 @@
       return normalized;
     }
 
-    function extractInstallmentInfo(desc) {
+    function extractInstallmentForGroup(desc) {
       const cleaned = String(desc || "")
         .replace(/^\s*\d{2}\/\d{2}(?:\/\d{2,4})?\s*/, "")
         .replace(/\s+/g, " ")
@@ -2135,7 +2150,7 @@
             keepLogs.push(l);
             continue;
           }
-          const inst = extractInstallmentInfo(l.desc);
+          const inst = extractInstallmentForGroup(l.desc);
           if (!inst || !inst.merchantKey) {
             keepLogs.push(l);
             continue;
@@ -2164,7 +2179,7 @@
                 }
                 const targetLogs = monthsObj[targetMonth].logs || [];
                 const alreadyExists = targetLogs.some(tl => {
-                  const tInst = extractInstallmentInfo(tl.desc);
+                  const tInst = extractInstallmentForGroup(tl.desc);
                   return tInst && tInst.cur === c && tInst.total === entry.inst.total &&
                     tInst.merchantKey === entry.inst.merchantKey &&
                     Math.abs(Number(tl.amount || 0) - Number(entry.log.amount || 0)) < 0.02;
@@ -2766,8 +2781,9 @@
       for (const line of lines) {
         const u = line.toUpperCase();
         const isAdmissionLine = u.includes("ADMISSÃO") || u.includes("ADMISSAO") || u.includes("ADM.");
+        const isPrintDateLine = u.includes("EMITIDO EM") || u.includes("DATA DE EMISS") || u.includes("GERADO EM") || u.includes("IMPRESSO EM");
         for (const m of line.matchAll(/\b\d{2}\/(0[1-9]|1[0-2])\/(202[0-7])\b/g)) {
-          addScore(m[1], m[2], isAdmissionLine ? -10 : 8);
+          addScore(m[1], m[2], (isAdmissionLine || isPrintDateLine) ? -10 : 8);
         }
       }
 
@@ -3400,13 +3416,13 @@
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
               <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                 <strong style="font-size:13px;">${a.ticker}</strong>
-                <span class="tag tag-ok">${a.pct.toFixed(1)}%</span>
-                ${paidInM ? `<span class="tag tag-accent">Pagou ${fmtBRL(paidInM)}</span>` : ""}
+                <span class="tag tag-ok" title="Participação deste ativo no total da carteira">${a.pct.toFixed(1)}% da carteira</span>
+                ${paidInM ? `<span class="tag tag-accent" title="Provento pago por este ativo neste mês">Pagou ${fmtBRL(paidInM)} no mês</span>` : ""}
               </div>
-              <strong style="font-size:13px; color:var(--text); white-space:nowrap;">${fmtBRL(a.val)}</strong>
+              <strong style="font-size:13px; color:var(--text); white-space:nowrap;" title="Valor total atual da posição">${fmtBRL(a.val)}</strong>
             </div>
             <div class="card-desc" style="margin-top:3px;">
-              ${Number(a.qty || 0)} un. × ${fmtBRL(a.effectivePrice)}${estMonthly > 0 ? ` • Est. ${fmtBRL(estMonthly)}/mês` : ""}
+              ${Number(a.qty || 0)} un. × ${fmtBRL(a.effectivePrice)}${estMonthly > 0 ? ` • Renda est.: ${fmtBRL(estMonthly)}/mês` : ""}
             </div>
           </div>
         `;
@@ -3455,18 +3471,24 @@
       box.innerHTML = `
         <div class="card3-split">
           <div class="card3-col">
-            <div class="card3-col-head">
-              <strong style="font-size:12px;">${col1Title}</strong>
-              <span class="tag tag-ok">${fmtBRL(posSum)}</span>
+            <div class="card3-col-head" style="flex-direction:column; align-items:stretch; gap:3px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                <strong style="font-size:12px;">${col1Title}</strong>
+                <span class="tag tag-ok">Total: ${fmtBRL(posSum)}</span>
+              </div>
+              <span class="card-desc" style="font-size:10.5px;">% na carteira • provento pago no mês • valor atual da posição</span>
             </div>
             <div>
               ${assetRows.length ? assetRows.join("") : `<div class="card-desc">Nenhum ativo neste filtro em ${formatMonthShort(mKey)}.</div>`}
             </div>
           </div>
           <div class="card3-col">
-            <div class="card3-col-head">
-              <strong style="font-size:12px;">${col2Title}</strong>
-              <span class="tag tag-accent">${fmtBRL(col2Sum)}</span>
+            <div class="card3-col-head" style="flex-direction:column; align-items:stretch; gap:3px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                <strong style="font-size:12px;">${col2Title}</strong>
+                <span class="tag tag-accent">Soma: ${fmtBRL(col2Sum)}</span>
+              </div>
+              <span class="card-desc" style="font-size:10.5px;">Proventos recebidos, compras, vendas e aportes de reserva no mês</span>
             </div>
             <div>
               ${col2Rows.length ? col2Rows.join("") : `<div class="card-desc">${onlyPaidInMonthCard3 ? `Nenhum provento pago registrado em ${formatMonthShort(mKey)}.` : `Nenhum provento ou movimentação em ${formatMonthShort(mKey)}.`}</div>`}
@@ -3659,12 +3681,31 @@
       const finalCat = sanitizeCategoryName(newCat, "Avulsos");
       target.category = finalCat;
       const learned = teachCategoryRule(target.desc, finalCat);
-      reconcileMonthTotals(mObj);
+      let propagatedCount = 0;
+      const targetKey = normalizeMerchantKey(target.desc);
+      if (learned && targetKey.length >= 4) {
+        Object.values(state.months || {}).forEach(mo => {
+          (mo.logs || []).forEach(l => {
+            if (l.id !== target.id && ["expense_visa", "expense_sicredi", "expense_bill"].includes(l.type)) {
+              const lk = normalizeMerchantKey(l.desc);
+              if (lk && (lk === targetKey || lk.includes(targetKey) || targetKey.includes(lk))) {
+                if (sanitizeCategoryName(l.category, "Avulsos") === "Avulsos") {
+                  l.category = finalCat;
+                  propagatedCount++;
+                }
+              }
+            }
+          });
+          reconcileMonthTotals(mo);
+        });
+      } else {
+        reconcileMonthTotals(mObj);
+      }
       stampAutoRecalc(`Categoria "${finalCat}" aprendida`);
       saveState();
       renderAll();
       showToast(learned
-        ? `Direcionado para "${finalCat}" e aprendido para próximas compras iguais.`
+        ? `Direcionado para "${finalCat}" e aplicado a mais ${propagatedCount} compra(s) igual(is).`
         : `Categoria atualizada para "${finalCat}".`);
     };
 
@@ -4146,6 +4187,17 @@
               radarScrollBound = true;
               scrollRange.addEventListener("input", () => {
                 radarScrollOffset = Number(scrollRange.value || 0);
+                renderChart(startWealth, baseAporte, goalVal);
+              });
+              const leftBtn = document.getElementById("radarScrollLeftBtn");
+              const rightBtn = document.getElementById("radarScrollRightBtn");
+              if (leftBtn) leftBtn.addEventListener("click", () => {
+                radarScrollOffset = Math.max(0, Number(scrollRange.value || 0) - 3);
+                renderChart(startWealth, baseAporte, goalVal);
+              });
+              if (rightBtn) rightBtn.addEventListener("click", () => {
+                const maxV = Number(scrollRange.max || 0);
+                radarScrollOffset = Math.min(maxV, Number(scrollRange.value || 0) + 3);
                 renderChart(startWealth, baseAporte, goalVal);
               });
             }
@@ -5777,6 +5829,7 @@
       }
 
       if (isSnapshot) {
+        asset.hasSnapshot = true;
         asset.qty = q <= 0.0001 ? 0 : Number(q.toFixed(6));
         if (unitP > 0) {
           asset.basePrice = Number(unitP.toFixed(2));
@@ -5788,6 +5841,9 @@
         return;
       }
 
+      if (!isSnapshot && asset.hasSnapshot) {
+        return;
+      }
       if (side === "debito" || side === "venda") {
         const nextQ = Number((Number(asset.qty || 0) - q).toFixed(6));
         asset.qty = nextQ <= 0.0001 ? 0 : nextQ;
@@ -6350,9 +6406,9 @@
                 windowText += " " + lines[i + 2];
               }
             }
-            const moneyMatches = [...windowText.matchAll(/R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})/gi)].map(m => parseMoneyPt(m[1]));
+            const moneyMatches = [...windowText.matchAll(/(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/gi)].map(m => parseMoneyPt(m[1]));
             const strippedForQty = windowText
-              .replace(/R\$\s*\d{1,3}(?:\.\d{3})*,\d{2}/gi, " ")
+              .replace(/(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}/gi, " ")
               .replace(/\d+(?:[.,]\d+)?\s*%/g, " ");
             const rawQtyTokens = [...strippedForQty.matchAll(/(?:^|\s)(\d{1,4}(?:,\d{1,4})?)(?=\s|$)/g)]
               .map(m => ({ raw: m[1], val: parseQtyPt(m[1]) }))
@@ -6456,10 +6512,20 @@
           if (!vals.length) continue;
           const v = vals[vals.length - 1];
           const isTotalLine = u.includes("TOTAL") || u.includes("SALDO CONSOLIDADO");
-          if (u.includes("TESOURO") || u.includes("TÍTULOS PÚBLICOS") || u.includes("TITULOS PUBLICOS") || u.includes("SELIC") || /\bLFT\b/.test(u)) {
+          const isCdbLine = /\b(CDB|LCI|LCA|RDB)\b/.test(u) || u.includes("RENDA FIXA");
+          const isTesouroLine = !isCdbLine && (
+            u.includes("TESOURO SELIC") ||
+            u.includes("TESOURO IPCA") ||
+            u.includes("TESOURO PREFIXADO") ||
+            u.includes("TESOURO DIRETO") ||
+            u.includes("TÍTULOS PÚBLICOS") ||
+            u.includes("TITULOS PUBLICOS") ||
+            /\bLFT\b|\bNTN-?B\b/.test(u)
+          );
+          if (isTesouroLine) {
             if (isTotalLine) explicitSelicTotal = v;
             else selicSum = Number((selicSum + v).toFixed(2));
-          } else if (u.includes("CDB") || u.includes("RENDA FIXA") || u.includes("LCI") || u.includes("LCA")) {
+          } else if (isCdbLine) {
             if (isTotalLine) explicitCdbTotal = v;
             else cdbSum = Number((cdbSum + v).toFixed(2));
           }
@@ -6500,6 +6566,7 @@
         let currentSectionMonth = docMonth;
         lines.forEach((line, idx) => {
           const u = line.toUpperCase();
+          const threeDecCount = (u.match(/\b\d+,\d{3}\b/g) || []).length;
           if (
             u.length < 4 ||
             u.startsWith("DATA") ||
@@ -6510,6 +6577,7 @@
             u.includes("CONTA:") ||
             u.includes("CNPJ:") ||
             u.includes("CPF/") ||
+            threeDecCount >= 2 ||
             isSummaryOrFooterLine(line) ||
             isCardRateTableLine(line)
           ) {
@@ -6525,8 +6593,6 @@
             const rawYr = lDateMatch[3] ? (lDateMatch[3].length === 2 ? `20${lDateMatch[3]}` : lDateMatch[3]) : docMonth.split("/")[1];
             currentSectionDate = `${lDateMatch[1]}/${lDateMatch[2]}/${rawYr}`;
             if (!isCardBill && !forcedMonth && isReasonableDocumentMonth(lDateMatch[2], rawYr)) {
-              currentSectionMonth = `${lDateMatch[2]}/${rawYr}`;
-            } else if (isCardBill && !forcedMonth && lDateMatch[3] && isReasonableDocumentMonth(lDateMatch[2], rawYr)) {
               currentSectionMonth = `${lDateMatch[2]}/${rawYr}`;
             }
           }
@@ -6596,11 +6662,14 @@
           const isCapitalizacao = du.includes("CAPITALIZACAO") || du.includes("CAPITALIZAÇÃO") || du.includes("TITULO DE CAP");
           if (isCapitalizacao) return;
           const isBradescoDividend = (
-            du.includes("PGTO REND - B3") ||
             du.includes("PGTO REND") ||
             du.includes("PAG JSCP") ||
-            du.includes("PAG DIV S/ACOES") ||
-            du.includes("PAG JUROS S/CAPITAL") ||
+            du.includes("JSCP") ||
+            du.includes("PAG DIV") ||
+            du.includes("DIVIDENDO") ||
+            du.includes("PAG JUROS S/CAP") ||
+            du.includes("JUROS S/CAP") ||
+            du.includes("JUROS SOBRE CAP") ||
             du.includes("RETIT CAP DINH") ||
             du.includes("FRACOES ACOES") ||
             du.includes("REEMB EVENT BTC") ||
@@ -7003,9 +7072,20 @@
 
 
         const forcedMonth = document.getElementById("importForceMonthInput")?.value.trim();
+        let majorityMonth = "";
+        if ((batchFile.items || []).length > 0) {
+          const mCounts = new Map();
+          batchFile.items.forEach(x => {
+            if (x.monthRef) mCounts.set(x.monthRef, (mCounts.get(x.monthRef) || 0) + 1);
+          });
+          let bestC = -1;
+          mCounts.forEach((cnt, mk) => {
+            if (cnt > bestC) { bestC = cnt; majorityMonth = mk; }
+          });
+        }
         const docMonth = /^(0[1-9]|1[0-2])\/(202[0-7])$/.test(forcedMonth)
           ? forcedMonth
-          : (batchFile.items[0]?.monthRef || detectDocumentMonth(batchFile.rawText, batchFile.fileName));
+          : (majorityMonth || detectDocumentMonth(batchFile.rawText, batchFile.fileName));
         lastAppliedMonth = docMonth;
 
         const docLabel = batchFile.fileName || batchFile.rawText.split(/\r?\n/)[0].slice(0, 48);
