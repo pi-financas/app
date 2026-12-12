@@ -763,7 +763,7 @@
         <div>
           <div class="brand-title">
             Planejamento Integrado
-            <span class="pill-version">v3.45</span>
+            <span class="pill-version">v3.46</span>
             <span class="tag tag-warn" id="syncStatusTag">Modo Local</span>
           </div>
           <div class="brand-sub">Orçamento Mensal • Reserva de Emergência (Selic + CDB + Caixa) • Carteira Buffett &amp; Barsi</div>
@@ -905,7 +905,7 @@
               </div>
               <div style="display:flex; align-items:center; gap:8px;">
                 <button type="button" class="btn" id="radarScrollLeftBtn" style="padding:2px 9px; font-size:13px; line-height:1.2;" title="Voltar meses">◀</button>
-                <input type="range" id="radarScrollRange" min="0" max="0" value="0" style="flex:1; accent-color:var(--accent); cursor:grab; height:8px;">
+                <input type="range" id="radarScrollRange" min="0" max="0" value="0" style="flex:1; accent-color:var(--accent); cursor:pointer; height:10px;">
                 <button type="button" class="btn" id="radarScrollRightBtn" style="padding:2px 9px; font-size:13px; line-height:1.2;" title="Avançar meses">▶</button>
               </div>
             </div>
@@ -1943,8 +1943,8 @@
           }
         }
 
-        // Corrige compras de cartão que foram classificadas por engano como extra_income na v3.34
-        if (l.type === "extra_income") {
+        // Corrige compras de cartão que foram classificadas por engano como extra_income na v3.34 (respeitando marcação manual)
+        if (l.type === "extra_income" && !l.manualCategoryLocked) {
           const du = String(l.desc || "").toUpperCase();
           const isRealCredit =
             du.includes("PGTO") ||
@@ -2549,9 +2549,14 @@
 
       if (activeUser) {
         const hasE2ee = Boolean(getSessionCryptoPass());
-        box.innerHTML = `Conectado como <strong>${activeUser.email}</strong> — sincronização ativa ${hasE2ee ? "🔒 (criptografia ponta a ponta)" : ""}.`;
-        if (authGrid) authGrid.style.display = "none";
-        signInBtn.style.display = "none";
+        box.innerHTML = hasE2ee
+          ? `Conectado como <strong>${activeUser.email}</strong> — sincronização ativa 🔒 (criptografia ponta a ponta).`
+          : `Conectado como <strong>${activeUser.email}</strong> — digite sua senha abaixo e clique em <strong>Desbloquear / Entrar</strong>.`;
+        if (authGrid) authGrid.style.display = hasE2ee ? "none" : "grid";
+        const emailEl = document.getElementById("authEmail");
+        if (!hasE2ee && emailEl && activeUser.email) emailEl.value = activeUser.email;
+        signInBtn.style.display = hasE2ee ? "none" : "inline-flex";
+        signInBtn.textContent = hasE2ee ? "Entrar" : "Desbloquear / Entrar";
         signUpBtn.style.display = "none";
         signOutBtn.style.display = "inline-flex";
         if (openSyncBtn) openSyncBtn.textContent = "Conta & Backup";
@@ -2940,6 +2945,10 @@
       if (mData.netSalaryOverride !== null && mData.netSalaryOverride !== undefined) {
         return Number(mData.netSalaryOverride);
       }
+      const hasAnyPayslip = Object.values(state.months || {}).some(
+        m => m && m.netSalaryOverride !== null && m.netSalaryOverride !== undefined
+      );
+      if (hasAnyPayslip) return 0;
       const adv = state.incomeBase.receivesAdvance ? Number(state.incomeBase.advance || 0) : 0;
       const sal = Number(state.incomeBase.salary || 0);
       return adv + sal;
@@ -3274,10 +3283,42 @@
         descEl.textContent = `Compra por compra conforme o extrato • ${rulesCount} regra(s) aprendida(s)`;
       }
 
-      const purchaseLogs = (mData.logs || []).filter(l =>
+      const realPurchaseLogs = (mData.logs || []).filter(l =>
         ["expense_visa", "expense_sicredi", "expense_bill"].includes(l.type) &&
-        !["Cartão: Encargos & Saques", "Cartão: Créditos / Ajustes"].includes(l.category)
+        !["Cartão: Encargos & Saques", "Cartão: Créditos / Ajustes", "Saída Extraordinária"].includes(l.category)
       );
+
+      // Projeta parcelas futuras de compras do cartão (ex.: 01/2027 em diante) quando o mês ainda não tem a fatura real
+      const projectedInstallments = [];
+      const hasRealVisa = realPurchaseLogs.some(l => l.type === "expense_visa");
+      const hasRealSicredi = realPurchaseLogs.some(l => l.type === "expense_sicredi");
+      const seenProj = new Set();
+      Object.entries(state.months || {}).forEach(([srcM, srcData]) => {
+        const diff = monthDiff(srcM, mKey);
+        if (diff <= 0) return;
+        for (const l of (srcData?.logs || [])) {
+          if (!["expense_visa", "expense_sicredi"].includes(l.type)) continue;
+          if (l.type === "expense_visa" && hasRealVisa) continue;
+          if (l.type === "expense_sicredi" && hasRealSicredi) continue;
+          const exactSrc = formatExactExtractDisplay(l.desc, l.txDate);
+          const instSrc = extractInstallmentInfo(exactSrc.descStr);
+          if (!instSrc || instSrc.remaining <= 0 || diff > instSrc.remaining) continue;
+          const nextCur = instSrc.current + diff;
+          const baseName = exactSrc.descStr.replace(/\(?\b\d{1,2}\s*\/\s*\d{1,2}\b\)?/g, "").trim().toUpperCase();
+          const pKey = `${l.type}|${baseName}|${Number(l.amount || 0).toFixed(2)}`;
+          if (seenProj.has(pKey)) continue;
+          seenProj.add(pKey);
+          const projDesc = exactSrc.descStr.replace(/\b\d{1,2}\s*\/\s*\d{1,2}\b/, `${String(nextCur).padStart(2, "0")}/${String(instSrc.total).padStart(2, "0")}`);
+          projectedInstallments.push({
+            ...l,
+            id: `proj_${srcM}_${l.id}_${diff}`,
+            desc: projDesc,
+            txDate: "",
+            isProjectedInstallment: true
+          });
+        }
+      });
+      const purchaseLogs = [...realPurchaseLogs, ...projectedInstallments];
 
       if (toggleBtn) {
         toggleBtn.style.display = purchaseLogs.length > 4 ? "inline-flex" : "none";
@@ -3315,6 +3356,7 @@
           <option value="__ACTION_DIVIDEND__">📈 Provento / Dividendo Recebido</option>
           <option value="__ACTION_CREDIT__">💰 Pagamento Recebido / Crédito</option>
           <option value="__ACTION_BILL_DEBIT__">🧾 Pagamento de Fatura (Ocultar)</option>
+          <option value="__ACTION_EXTRAORDINARY__">⚠️ Ocorrência / Saída Extraordinária (Ocultar do orçamento)</option>
         `;
         const originBadge = `<span class="tag tag-ok">${l.type === "expense_sicredi" ? "Sicredi" : l.type === "expense_bill" ? "Conta" : "Visa"}</span>`;
         const instBadge = inst
@@ -3661,11 +3703,23 @@
       if (newCat === "__ACTION_CREDIT__") {
         target.type = "extra_income";
         target.category = "Cartão: Créditos / Ajustes";
+        target.manualCategoryLocked = true;
         reconcileMonthTotals(mObj);
         stampAutoRecalc("Lançamento movido para Créditos");
         saveState();
         renderAll();
         showToast("Convertido para Pagamento Recebido / Crédito.");
+        return;
+      }
+      if (newCat === "__ACTION_EXTRAORDINARY__") {
+        target.type = "extraordinary_outflow";
+        target.category = "Saída Extraordinária";
+        target.manualCategoryLocked = true;
+        reconcileMonthTotals(mObj);
+        stampAutoRecalc("Marcado como Saída Extraordinária");
+        saveState();
+        renderAll();
+        showToast("Marcado como Saída Extraordinária (não entra no orçamento).");
         return;
       }
       if (newCat === "__ACTION_BILL_DEBIT__") {
@@ -4040,8 +4094,13 @@
         for (const [k, m] of allEntries) {
           runningAcc += getMonthContributionTotal(m);
         }
-        // Série histórica
-        let stepAcc = 0;
+        // Série histórica (ancorada no patrimônio real atual para não zerar meses intermediários)
+        let totalContribsHist = 0;
+        for (const [, m] of allEntries) {
+          totalContribsHist += getMonthContributionTotal(m);
+        }
+        const baseAnchorWealth = Math.max(0, Number((startWealth - totalContribsHist).toFixed(2)));
+        let stepAcc = baseAnchorWealth;
         const accByMonth = new Map();
         for (const [k, m] of allEntries) {
           stepAcc += getMonthContributionTotal(m);
@@ -4192,12 +4251,12 @@
               const leftBtn = document.getElementById("radarScrollLeftBtn");
               const rightBtn = document.getElementById("radarScrollRightBtn");
               if (leftBtn) leftBtn.addEventListener("click", () => {
-                radarScrollOffset = Math.max(0, Number(scrollRange.value || 0) - 3);
+                radarScrollOffset = Math.max(0, Number(scrollRange.value || 0) - 1);
                 renderChart(startWealth, baseAporte, goalVal);
               });
               if (rightBtn) rightBtn.addEventListener("click", () => {
                 const maxV = Number(scrollRange.max || 0);
-                radarScrollOffset = Math.min(maxV, Number(scrollRange.value || 0) + 3);
+                radarScrollOffset = Math.min(maxV, Number(scrollRange.value || 0) + 1);
                 renderChart(startWealth, baseAporte, goalVal);
               });
             }
@@ -6083,7 +6142,7 @@
             else if (nextNums && nextNums.length) netVal = parseMoneyPt(nextNums[0]);
           } else if ((u.includes("SALÁRIO BASE") || u.includes("SALARIO BASE")) && nextNums && nextNums.length) {
             baseSalaryVal = parseMoneyPt(nextNums[0]);
-          } else if (u.includes("13º") || u.includes("13°") || u.includes("13 SAL") || u.includes("PLR") || u.includes("PARTICIPACAO NOS LUCROS") || u.includes("PARTICIPAÇÃO NOS LUCROS")) {
+          } else if (u.includes("13º") || u.includes("13°") || u.includes("13 SAL") || /PL|PLR|PPR/.test(u) || u.includes("PARTICIPACAO NOS LUCROS") || u.includes("PARTICIPAÇÃO NOS LUCROS") || u.includes("PARTICIPACAO RESULT") || u.includes("GRATIFICAC") || u.includes("BONIFICAC") || u.includes("BONUS") || u.includes("BÔNUS")) {
             const candidate = nums && nums.length ? parseMoneyPt(nums[nums.length - 1]) : (nextNums && nextNums.length ? parseMoneyPt(nextNums[0]) : 0);
             if (candidate > 0 && candidate < 150000) extra13OrPlr += candidate;
           }
@@ -6174,8 +6233,8 @@
             txDate: "",
             amount: absTotal,
             category: "b3_position",
-            isSnapshot: true,
-            isFullPortfolioSnapshot: aggregatedByTicker.size >= 3,
+            isSnapshot: false,
+            isFullPortfolioSnapshot: false,
             ticker: entry.ticker,
             qty: finalQty,
             price: Number(entry.price.toFixed(2)),
@@ -6298,14 +6357,25 @@
             continue;
           }
 
-          const isBuyOrSellMov =
+          const isNonOwnershipMov =
+            movU.includes("EMPREST") ||
+            movU.includes("EMPRÉST") ||
+            movU.includes("DEVOLU") ||
+            movU.includes("CUSTODIA") ||
+            movU.includes("CUSTÓDIA") ||
+            movU.includes("ATUALIZ") ||
+            movU.includes("GARANTIA") ||
+            movU.includes("DIREITO") ||
+            movU.includes("SUBSCRI");
+          const isBuyOrSellMov = !isNonOwnershipMov && (
             movU.includes("COMPRA") ||
             movU.includes("VENDA") ||
             movU.includes("TRANSFERÊNCIA - LIQUIDAÇÃO") ||
             movU.includes("TRANSFERENCIA - LIQUIDACAO") ||
             movU.includes("DESDOBRAMENTO") ||
             movU.includes("BONIFIC") ||
-            qty > 0;
+            movU.includes("GRUPAMENTO")
+          );
 
           if (ticker && isBuyOrSellMov) {
             let cleanQty = qty;
@@ -6410,10 +6480,10 @@
             const strippedForQty = windowText
               .replace(/(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}/gi, " ")
               .replace(/\d+(?:[.,]\d+)?\s*%/g, " ");
-            const rawQtyTokens = [...strippedForQty.matchAll(/(?:^|\s)(\d{1,4}(?:,\d{1,4})?)(?=\s|$)/g)]
+            const rawQtyTokens = [...strippedForQty.matchAll(/(?:^|\s)(\d{1,4}(?:[.,]\d{1,4})?)(?=\s|$)/g)]
               .map(m => ({ raw: m[1], val: parseQtyPt(m[1]) }))
               .filter(x => x.val > 0 && x.val < 5000 && !(x.val >= 2020 && x.val <= 2035));
-            const intTokens = rawQtyTokens.filter(x => !x.raw.includes(","));
+            const intTokens = rawQtyTokens.filter(x => !x.raw.includes(",") && !x.raw.includes("."));
             const qtyTokens = (intTokens.length ? intTokens : rawQtyTokens).map(x => x.val);
 
             let qty = qtyTokens.length ? qtyTokens[0] : 1;
@@ -6446,14 +6516,14 @@
 
             if (lineTotal > 0 && price > 0) {
               const prev = aggregatedByTicker.get(ticker);
-              if (prev && Math.abs(prev.qty - qty) < 0.01 && Math.abs(prev.total - lineTotal) < 0.05) {
+              if (prev) {
+                // Evita somar o mesmo ativo de seções secundárias (ex.: Empréstimo/Garantia/Resumo)
+                if (qty > 0 && lineTotal > prev.total && Math.abs((lineTotal / price) - Math.round(lineTotal / price)) < 0.03) {
+                  aggregatedByTicker.set(ticker, { ticker, qty: Math.round(lineTotal / price), price, total: lineTotal });
+                }
                 continue;
               }
-              const cur = prev || { ticker, qty: 0, price, total: 0 };
-              cur.qty = Number((cur.qty + qty).toFixed(6));
-              cur.total = Number((cur.total + lineTotal).toFixed(2));
-              cur.price = price;
-              aggregatedByTicker.set(ticker, cur);
+              aggregatedByTicker.set(ticker, { ticker, qty, price, total: lineTotal });
             }
           }
         }
@@ -6690,25 +6760,6 @@
             (isBankStatement && du.includes("SICREDI") && (du.includes("PAGTO COBRANCA") || du.includes("PGTO") || du.includes("BOLETO"))) ||
             (isBankStatement && (du.includes("FATURA VISA") || du.includes("FATURA SICREDI") || du.includes("FATURA CARTAO") || du.includes("FATURA CARTÃO")));
 
-          if (isBradescoDividend) {
-            const resolvedTicker = resolveBradescoCompanyToTicker(desc + " " + line);
-            const dedupKey = `${itemMonth}|div|${absVal.toFixed(2)}|${resolvedTicker}|${desc.toUpperCase()}`;
-            if (!seenPreviewKeys.has(dedupKey)) {
-              seenPreviewKeys.add(dedupKey);
-              items.push({
-                id: items.length + 1,
-                monthRef: itemMonth,
-                txDate: lDateMatch ? lDateMatch[0] : "",
-                amount: absVal,
-                category: "dividend_received",
-                ticker: resolvedTicker,
-                desc: `${resolvedTicker ? resolvedTicker + " — " : ""}${desc}`,
-                detail: `Provento reconhecido automaticamente no extrato • ${formatMonthShort(itemMonth)} (${itemMonth})`
-              });
-            }
-            return;
-          }
-
           if (isBradescoCdbApply) {
             items.push({
               id: items.length + 1,
@@ -6732,6 +6783,25 @@
               desc,
               detail: `Resgate CDB reconhecido • ${formatMonthShort(itemMonth)} (${itemMonth})`
             });
+            return;
+          }
+
+          if (isBradescoDividend) {
+            const resolvedTicker = resolveBradescoCompanyToTicker(desc + " " + line);
+            const dedupKey = `${itemMonth}|div|${absVal.toFixed(2)}|${resolvedTicker}|${desc.toUpperCase()}`;
+            if (!seenPreviewKeys.has(dedupKey)) {
+              seenPreviewKeys.add(dedupKey);
+              items.push({
+                id: items.length + 1,
+                monthRef: itemMonth,
+                txDate: lDateMatch ? lDateMatch[0] : "",
+                amount: absVal,
+                category: "dividend_received",
+                ticker: resolvedTicker,
+                desc: `${resolvedTicker ? resolvedTicker + " — " : ""}${desc}`,
+                detail: `Provento reconhecido automaticamente no extrato • ${formatMonthShort(itemMonth)} (${itemMonth})`
+              });
+            }
             return;
           }
 
